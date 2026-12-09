@@ -1,6 +1,6 @@
 # Estadísticas de WhatsApp e Instagram
 
-La pestaña Estadísticas conserva el resumen CRM y agrega dos informes de lectura. El backend consulta Zernio con la integración existente de Inbox. La sesión de Koi, el workspace configurado y el perfil del login de PostgreSQL deben coincidir. Las credenciales y los identificadores de clic permanecen en el backend.
+La pestaña Estadísticas conserva el resumen CRM y agrega dos informes de lectura. La inversión de toda la cuenta publicitaria (campaña, conjunto y anuncio, no solo los anuncios a WhatsApp) se consulta aparte, por la Marketing API: [Estadísticas de Meta Ads](estadisticas-meta.md). El backend consulta Zernio con la integración existente de Inbox. La sesión de Koi, el workspace configurado y el perfil del login de PostgreSQL deben coincidir. Las credenciales y los identificadores de clic permanecen en el backend.
 
 ## Anuncios a WhatsApp
 

@@ -1,4 +1,6 @@
-// Fills ad name, ad set and campaign for leads that only have an ad id or the shared headline.
+// Optional local helper. Deploy does not run this file.
+// The inbox ingest worker resolves headline-only ad names on its own when
+// META_ACCESS_TOKEN is set, and skips that lookup when the token is absent.
 // Uses the inbox ingest database login. Does not print the token.
 //
 // META_ACCESS_TOKEN=... KOI_INBOX_INGEST_DATABASE_URL=... KOI_DATABASE_CA_FILE=... \

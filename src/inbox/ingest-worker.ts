@@ -6,6 +6,7 @@ import { createZernioClient } from './provider.ts'
 import { adAccountFallback } from '../ads/ad-account.ts'
 import { backfillUnresolvedAds } from '../ads/backfill-ad-names.ts'
 import { fetchMetaAd } from '../ads/meta-ad.ts'
+import { runSchemaMigrations } from '../schema-migrations.ts'
 import { createInboxIngestCycle } from './ingest-cycle.ts'
 import { createInboxSendCycle } from './send-cycle.ts'
 import { createInboxReadMedia } from './media.ts'
@@ -41,9 +42,11 @@ const reactionCycle=createInboxReactionCycle(machine.reactions,provider,config.Z
 const sendCycle=createInboxSendCycle(machine.dispatch,createZernioClient(config.ZERNIO_API_KEY),createInboxTextSender(config.ZERNIO_API_KEY),{profileId:config.ZERNIO_PROFILE_ID,workspaceId:config.KOI_ZERNIO_WORKSPACE_ID,richEnabled},stop.signal)
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>stop.abort())
 try{
+ await runSchemaMigrations(process.env, { announceMissing: false })
  await writeFile('/tmp/koi-inbox-ingest-heartbeat',String(Date.now()))
  let nextNameFill=0
  async function fillAdNames(){
+  // No token: leave stored ids as they are. Do not log on every pass.
   if(!metaToken || Date.now()<nextNameFill) return
   const token=metaToken
   nextNameFill=Date.now()+60_000

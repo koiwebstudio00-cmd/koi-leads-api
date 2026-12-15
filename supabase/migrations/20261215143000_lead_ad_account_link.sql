@@ -2,9 +2,9 @@ begin;
 
 -- Numeric Meta ad account id (without the act_ prefix), used to open Ads Manager.
 -- source_url was already stored; this only adds the account id and republishes it.
-alter table public.koi_lead_ad_origins add column ad_account_id text;
+alter table public.koi_lead_ad_origins add column if not exists ad_account_id text;
 
-create function koi_private.meta_ad_account_id(value text) returns text
+create or replace function koi_private.meta_ad_account_id(value text) returns text
 language sql immutable set search_path='' as $$
   select case when cleaned ~ '^[0-9]{5,32}$' then cleaned end
   from (select regexp_replace(left(btrim(coalesce(value,'')),40), '^act_', '') as cleaned) s
@@ -59,7 +59,7 @@ begin
 end $$;
 
 -- Extra argument so existing 9-arg callers keep compiling until they are replaced below.
-create function koi_private.ad_origin_json(kind text, ad_id text, ad_name text, campaign text, ad_set text, headline text, body text, image_url text, source_url text, ad_account_id text)
+create or replace function koi_private.ad_origin_json(kind text, ad_id text, ad_name text, campaign text, ad_set text, headline text, body text, image_url text, source_url text, ad_account_id text)
 returns jsonb language sql immutable set search_path='' as $$
   select jsonb_strip_nulls(jsonb_build_object(
     'kind', kind, 'id', ad_id, 'name', ad_name, 'campaign', campaign, 'adSet', ad_set,
@@ -73,7 +73,7 @@ do $patch$
 declare f text;
 begin
   select pg_get_functiondef('koi_private.inbox_row(public.koi_inbox_conversations,uuid)'::regprocedure) into f;
-  if strpos(f, 'adAccountId')=0 then
+  if strpos(f, 'touch.ad_account_id')=0 then
     if strpos(f, 'coalesce(origin.source_url, touch.source_url))')=0 then
       raise exception 'Unexpected inbox ad origin projection';
     end if;
@@ -99,7 +99,7 @@ begin
   end if;
 end $patch$;
 
-drop function koi_private.ad_origin_json(text,text,text,text,text,text,text,text,text);
+drop function if exists koi_private.ad_origin_json(text,text,text,text,text,text,text,text,text);
 
 create or replace function koi_private.apply_meta_ad_names(w uuid, p jsonb)
 returns void language plpgsql security definer set search_path='' as $$
@@ -151,7 +151,7 @@ where o.lead_id=sub.lead_id and o.kind='ad'
   and (o.ad_account_id is null or o.source_url is null);
 
 -- Ads whose stored name is only the shared creative headline still need a Graph lookup.
-create function koi_private.unresolved_ad_ids(w uuid, lim int) returns jsonb
+create or replace function koi_private.unresolved_ad_ids(w uuid, lim int) returns jsonb
 language sql stable security definer set search_path='' as $$
   select coalesce(jsonb_agg(ad_id), '[]'::jsonb) from (
     select ad_id from (

@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --chown=node:node src ./src
+COPY --chown=node:node supabase/migrations ./supabase/migrations
 COPY --chown=node:node certs ./certs
 USER node
 EXPOSE 3001

@@ -95,16 +95,24 @@ test('a direct inbound is organic and a referral with creative upgrades that lea
   assert.equal(organic.rows[0]?.kind,'organic')
   assert.equal((await db.query('select 1 from koi_private.stats_first_touch where conversation_id=$1',[conversation])).rows.length,0)
   const creative={referral:{source_type:'ad',source_id:'880',ctwa_clid:'creative-click',headline:'Sucesiones',body:'Escribinos',image_url:'https://cdn.example/a.jpg',source_url:'https://fb.me/ad'},
-    adAttribution:{adId:'880',name:'Video sucesiones',campaignId:'300',campaignName:'Marzo',adSetId:'301',adSetName:'Tucumán'}}
+    adAttribution:{adId:'880',name:'Video sucesiones',campaignId:'300',campaignName:'Marzo',adSetId:'301',adSetName:'Tucumán',adAccountId:'act_555001'}}
   await db.query("insert into koi_private.inbox_events(workspace_id,account_id,external_id,kind,payload) values ($1,$2,'creative-event','message.received',$3)",[
     workspaceId,account,JSON.stringify({message:{platformMessageId:'organic-msg',metadata:creative.referral?{referral:creative.referral}:{}},metadata:{...creative,referral:creative.referral}})])
-  const upgraded=await db.query<{kind:string;ad_id:string;ad_name:string;headline:string;campaign_name:string;ad_set_name:string}>('select kind,ad_id,ad_name,headline,campaign_name,ad_set_name from public.koi_lead_ad_origins where lead_id=$1',[lead])
+  const upgraded=await db.query<{kind:string;ad_id:string;ad_name:string;headline:string;campaign_name:string;ad_set_name:string;ad_account_id:string;source_url:string}>('select kind,ad_id,ad_name,headline,campaign_name,ad_set_name,ad_account_id,source_url from public.koi_lead_ad_origins where lead_id=$1',[lead])
   assert.equal(upgraded.rows[0]?.kind,'ad')
   assert.equal(upgraded.rows[0]?.ad_id,'880')
   assert.equal(upgraded.rows[0]?.headline,'Sucesiones')
   assert.equal(upgraded.rows[0]?.ad_name,'Video sucesiones')
   assert.equal(upgraded.rows[0]?.campaign_name,'Marzo')
   assert.equal(upgraded.rows[0]?.ad_set_name,'Tucumán')
+  assert.equal(upgraded.rows[0]?.ad_account_id,'555001')
+  assert.equal(upgraded.rows[0]?.source_url,'https://fb.me/ad')
+  await db.query("update public.koi_lead_ad_origins set ad_name=headline where lead_id=$1",[lead])
+  await db.query("select koi_private.apply_meta_ad_names($1,$2::jsonb)",[workspaceId, JSON.stringify({adId:'880',name:'AD VID 2 | Si en tu inmobiliaria las consultas',campaignName:'C01 | ABO',adSetName:'Tucumán',adAccountId:'1824736395281654'})])
+  const renamed=await db.query<{ad_name:string;campaign_name:string;ad_set_name:string}>('select ad_name,campaign_name,ad_set_name from public.koi_lead_ad_origins where lead_id=$1',[lead])
+  assert.equal(renamed.rows[0]?.ad_name,'AD VID 2 | Si en tu inmobiliaria las consultas')
+  assert.equal(renamed.rows[0]?.campaign_name,'Marzo')
+  assert.equal(renamed.rows[0]?.ad_set_name,'Tucumán')
   const first=await db.query<{ad_id:string}>('select ad_id from public.koi_lead_ad_origins where lead_id=$1',[f.lead])
   assert.equal(first.rows[0]?.ad_id,'700')
   const exposed=await db.query<{click:string|null}>(`select column_name as click from information_schema.columns where table_schema='public' and table_name='koi_lead_ad_origins' and column_name='click_id'`)

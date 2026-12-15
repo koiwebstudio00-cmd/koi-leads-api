@@ -22,5 +22,9 @@ export function createMachineStore(connection: string, caFile?: string) {
     const result = await pool.query<{ result: T }>('select koi_private.worker_command($1,$2::jsonb) as result', [action, JSON.stringify(data)])
     return result.rows[0]!.result
   }
-  return { command, close: () => pool.end() }
+  const ownerAgenda: MachineCommand = async <T>(action: string, data: Record<string, unknown>) => {
+    const result = await pool.query<{ result: T }>('select koi_private.owner_agenda_worker($1,$2::jsonb) as result', [action, JSON.stringify(data)])
+    return result.rows[0]!.result
+  }
+  return { command, ownerAgenda, close: () => pool.end() }
 }

@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { createInboxMachine } from './machine.ts'
 import { createZernioClient } from './provider.ts'
+import { fetchMetaAd } from '../ads/meta-ad.ts'
 import { createInboxIngestCycle } from './ingest-cycle.ts'
 import { createInboxSendCycle } from './send-cycle.ts'
 import { createInboxReadMedia } from './media.ts'
@@ -16,7 +17,16 @@ if(!result.success)throw new Error('Configuración Inbox inválida: '+result.err
 const config=result.data
 const machine=createInboxMachine(config.KOI_INBOX_INGEST_DATABASE_URL,config.KOI_DATABASE_CA_FILE)
 const stop=new AbortController()
-const cycle=createInboxIngestCycle(machine.command,createZernioClient(config.ZERNIO_API_KEY),{workspaceId:config.KOI_ZERNIO_WORKSPACE_ID,profileId:config.ZERNIO_PROFILE_ID},stop.signal)
+const metaToken=process.env.META_ACCESS_TOKEN?.trim()
+const seenAds=new Map<string, Awaited<ReturnType<typeof fetchMetaAd>>>()
+const cycle=createInboxIngestCycle(machine.command,createZernioClient(config.ZERNIO_API_KEY),{workspaceId:config.KOI_ZERNIO_WORKSPACE_ID,profileId:config.ZERNIO_PROFILE_ID,
+  resolveAd: metaToken ? async adId => {
+    if(seenAds.has(adId)) return seenAds.get(adId) ?? null
+    const details=await fetchMetaAd(adId, metaToken)
+    if(seenAds.size>200) seenAds.clear()
+    seenAds.set(adId, details)
+    return details
+  } : undefined},stop.signal)
 const richEnabled = config.KOI_INBOX_RICH_ENABLED==='true'
 const provider = createZernioClient(config.ZERNIO_API_KEY)
 const captureReceived=createReceiveCycle(machine.receive,createInboxReadMedia(provider,config.ZERNIO_API_KEY))

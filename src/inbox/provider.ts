@@ -109,6 +109,16 @@ export function createZernioClient(apiKey:string,fetcher:typeof fetch=fetch) {
 }
 export type ZernioClient=ReturnType<typeof createZernioClient>
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+// Click-to-WhatsApp puts `referral` on the message and, in Zernio, also flattens ctwa_* onto the event.
+// Event metadata wins when both exist. Missing referral is an empty object, never an error.
+export function referralMetadata(payload: unknown): Record<string, unknown> {
+  const root = asRecord(payload)
+  const message = asRecord(root.message)
+  return { ...asRecord(message.metadata), ...asRecord(root.metadata) }
+}
 export const envelope=z.object({id,event:z.string().min(1).max(100),timestamp:date,test:z.boolean().optional()}).passthrough()
 const webhookMessage=z.object({platformMessageId:id,platform:channel,direction:z.enum(['incoming','outgoing']),
   text:z.string().max(10000).nullable(),sentAt:date,attachments:z.array(attachment).nullish().transform(v=>v??[]),
@@ -139,5 +149,5 @@ export function normalizeEvent(payload:unknown){
     message:{externalId:m.platformMessageId,direction:incoming?'in':'out',body:m.text??'',sentAt:m.sentAt,
       historical:false,attachments:m.attachments,quotedExternalId:m.metadata?.quotedMessageId??event.metadata?.quotedMessageId,
       reactions:m.reactions??undefined,delivery:base.event==='message.read'?'read':base.event==='message.delivered'?'delivered':base.event==='message.failed'?'error':incoming?null:'sent'},
-    metadata:event.metadata??{},timestamp:base.timestamp}
+    metadata:referralMetadata(payload),timestamp:base.timestamp}
 }

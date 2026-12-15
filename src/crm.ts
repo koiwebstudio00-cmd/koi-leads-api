@@ -18,6 +18,7 @@ const filters = z.object({
   search:z.string().trim().max(100).default(''), stage:z.union([stageSchema,z.literal('')]).default(''),
   tag:z.string().max(40).default(''), listId:z.union([z.uuid(),z.literal('')]).default(''),
   assignedTo:z.union([z.uuid(),z.literal(''),z.literal('unassigned')]).default(''),
+  ad:z.string().trim().max(200).default(''),
   page:z.coerce.number().int().min(1).max(100000).default(1),
 }).strict()
 const incomingFilters = filters.extend({
@@ -103,6 +104,16 @@ export function createCrmStore(client:SupabaseClient):CrmCommand {
       crmError(result.error)
       return result.data
     }
+    if(action==='ad_origins'){
+      const result=await client.rpc('koi_lead_ad_origins',{ids:data.ids})
+      if(result.error)throw new ApiError(503,'No pudimos consultar el anuncio de origen.')
+      return result.data
+    }
+    if(action==='ad_summary'){
+      const result=await client.rpc('koi_ad_origin_summary')
+      if(result.error)throw new ApiError(503,'No pudimos consultar el origen de los anuncios.')
+      return result.data
+    }
     if(action==='stats'){const result=await client.rpc('koi_stats_command',{p_data:data});crmError(result.error);return result.data}
     const result=await client.rpc('koi_crm_command',{p_action:action,p_data:data});if(result.error && (action==='messages'||action.startsWith('message_'))){
     const code=result.error.code
@@ -112,6 +123,39 @@ export function createCrmStore(client:SupabaseClient):CrmCommand {
     if(['23514','23502','22023','22P02'].includes(code))throw new ApiError(422,'Revisá el título, la categoría y el texto del mensaje.')
     throw new ApiError(503,'No pudimos guardar o consultar los mensajes. Volvé a intentar.')
   }crmError(result.error);return result.data}
+}
+const leadUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+function collectLeadIds(value:unknown, ids:Set<string>, nested=false) {
+  if(!value || typeof value!=='object')return
+  if(Array.isArray(value)){value.forEach(item=>collectLeadIds(item,ids,nested));return}
+  const record=value as Record<string,unknown>
+  if(nested && typeof record.id==='string' && leadUuid.test(record.id) && ('stage' in record || 'phone' in record || 'source' in record)) ids.add(record.id)
+  if(record.lead)collectLeadIds(record.lead,ids,true)
+  if(record.leads)collectLeadIds(record.leads,ids,true)
+  if(record.columns)collectLeadIds(record.columns,ids,false)
+}
+function stampAdOrigins(value:unknown, origins:Record<string,unknown>):unknown {
+  if(!value || typeof value!=='object')return value
+  if(Array.isArray(value))return value.map(item=>stampAdOrigins(item,origins))
+  const record={...(value as Record<string,unknown>)}
+  if(record.lead && typeof record.lead==='object') record.lead=stampLead(record.lead as Record<string,unknown>, origins)
+  if(Array.isArray(record.leads)) record.leads=record.leads.map(lead=>stampLead(lead as Record<string,unknown>, origins))
+  if(Array.isArray(record.columns)) record.columns=record.columns.map(column=>stampAdOrigins(column, origins))
+  return record
+}
+function stampLead(lead:Record<string,unknown>, origins:Record<string,unknown>) {
+  if(typeof lead.id!=='string')return lead
+  return {...lead, adOrigin: origins[lead.id] ?? {kind:'unknown'}}
+}
+async function withAdOrigins(command:CrmCommand, data:unknown) {
+  try {
+    const ids=new Set<string>()
+    collectLeadIds(data, ids)
+    if(!ids.size)return data
+    const origins=await command('ad_origins',{ids:[...ids]})
+    if(!origins || typeof origins!=='object' || Array.isArray(origins))return data
+    return stampAdOrigins(data, origins as Record<string,unknown>)
+  } catch { return data }
 }
 export async function crmRoute(request:IncomingMessage,url:URL,command:CrmCommand,readBody:()=>Promise<unknown>) {
   const path=url.pathname.replace('/api/crm','')
@@ -137,7 +181,7 @@ export async function crmRoute(request:IncomingMessage,url:URL,command:CrmComman
     if (threads) return {status:200,data:await command('chat:threads',{id:z.uuid().parse(threads[1])})}
     if ((path==='/leads'||path==='/board') && url.searchParams.has('view')) {
       const query=incomingFilters.parse(Object.fromEntries(url.searchParams))
-      return {status:200,data:await command(path==='/leads'?'chat:list':'chat:board',query)}
+      return {status:200,data:await withAdOrigins(command, await command(path==='/leads'?'chat:list':'chat:board',query))}
     }
   }
   const messageFields=z.object({title:z.string().trim().min(1).max(120),category:z.string().trim().min(1).max(40),body:z.string().trim().min(1).max(4000)}).strict()
@@ -151,13 +195,25 @@ export async function crmRoute(request:IncomingMessage,url:URL,command:CrmComman
   if(task&&request.method==='GET')return {status:200,data:await command('delivery:followup',{id:z.uuid().parse(task[1])})}
   if(task&&request.method==='PATCH')return {status:200,data:await command('task_update',{id:z.uuid().parse(task[1]),...z.object({revision:z.number().int().nonnegative(),title:z.string().trim().min(1).max(500).optional(),dueAt:z.iso.datetime({offset:true}).nullable().optional(),status:z.enum(['pending','completed']).optional()}).strict().refine(v=>Object.keys(v).length>1).parse(await readBody())})}
   if(request.method==='GET'&&path==='/stats')return {status:200,data:await command('stats',statsFilter.parse(Object.fromEntries(url.searchParams)))}
-  if(request.method==='GET'&&['/leads','/board','/options','/summary'].includes(path))return {status:200,data:await command(path==='/leads'?'list':path.slice(1),filters.parse(Object.fromEntries(url.searchParams)))}
+  if(request.method==='GET'&&path==='/options'){
+    const query=filters.parse(Object.fromEntries(url.searchParams))
+    const data=await command('options',query)
+    try { return {status:200,data:{...(data as object), adSummary:await command('ad_summary',{})}} }
+    catch { return {status:200,data} }
+  }
+  if(request.method==='GET'&&['/leads','/board','/summary'].includes(path)){
+    const data=await command(path==='/leads'?'list':path.slice(1),filters.parse(Object.fromEntries(url.searchParams)))
+    return {status:200,data:path==='/summary'?data:await withAdOrigins(command, data)}
+  }
   if(request.method==='POST'&&path==='/leads')return {status:201,data:await command('create',{...createLead.parse(await readBody()),key:z.uuid().parse(request.headers['idempotency-key'])})}
   if(request.method==='POST'&&path==='/bulk')return {status:200,data:await command('bulk',{...bulk.parse(await readBody()),key:z.uuid().parse(request.headers['idempotency-key'])})}
   const match=/^\/leads\/([^/]+)(?:\/(notes|history))?$/.exec(path)
   if(!match)throw new ApiError(404,'Operación no encontrada.')
   const id=z.uuid().parse(match[1])
-  if(request.method==='GET')return {status:200,data:await command(match[2]??'detail',{id,page:filters.parse(Object.fromEntries(url.searchParams)).page})}
+  if(request.method==='GET'){
+    const data=await command(match[2]??'detail',{id,page:filters.parse(Object.fromEntries(url.searchParams)).page})
+    return {status:200,data:match[2]?data:await withAdOrigins(command, data)}
+  }
   if(request.method==='PATCH'&&!match[2])return {status:200,data:await command('update',{id,...crmUpdate.parse(await readBody())})}
   if(request.method==='POST'&&match[2]==='notes')return {status:201,data:await command('note',{id,key:z.uuid().parse(request.headers['idempotency-key']),...z.object({body:z.string().trim().min(1).max(4000)}).strict().parse(await readBody())})}
   throw new ApiError(405,'Método no permitido.')

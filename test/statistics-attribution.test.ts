@@ -62,6 +62,11 @@ test('backfills inbound referrals and deduplicates webhook replay and history en
   assert.equal(result.rows[0]!.consultations,1)
   assert.deepEqual(result.knownAdIds,['700'])
   assert.deepEqual((await command<Report>('attribution',{...days,to:'2026-11-06T18:24:00Z'})).rows,[])
+  const origin=await db.query<{kind:string;ad_id:string;ad_name:string;campaign_name:string}>('select kind,ad_id,ad_name,campaign_name from public.koi_lead_ad_origins where lead_id=$1',[f.lead])
+  assert.equal(origin.rows[0]?.kind,'ad')
+  assert.equal(origin.rows[0]?.ad_id,'700')
+  assert.equal(origin.rows[0]?.ad_name,'Anuncio A')
+  assert.equal(origin.rows[0]?.campaign_name,'Estudio')
 })
 test('missing dates stay out of the period and a direct inbound is counted once without treating a post as a paid ad',async()=>{
   const id=randomUUID()
@@ -78,6 +83,34 @@ test('missing dates stay out of the period and a direct inbound is counted once 
   assert.equal(r.rows.reduce((sum,row)=>sum+row.consultations,0),1)
 })
 
+test('a direct inbound is organic and a referral with creative upgrades that lead without touching another ad', async()=>{
+  const lead=randomUUID(), conversation=randomUUID(), account=f.wa
+  await db.query("insert into public.koi_leads(id,workspace_id,name,phone,created_by) values($1,$2,'Orgánico','5493810000099',$3)",[lead,workspaceId,actorId])
+  const identity=(await db.query<{id:string}>("insert into koi_private.inbox_identities(workspace_id,account_id,channel,lead_id,external_id,display_name) values($1,$2,'whatsapp',$3,'organic-person','Orgánico') returning id",[workspaceId,account,lead])).rows[0]!.id
+  await db.query("insert into public.koi_inbox_conversations(id,workspace_id,account_id,channel,external_id,identity_id,lead_id) values($1,$2,$3,'whatsapp','organic-thread',$4,$5)",[conversation,workspaceId,account,identity,lead])
+  await db.query(`insert into koi_private.inbox_messages(workspace_id,account_id,conversation_id,external_id,direction,body,sent_at,status)
+    values($1,$2,$3,'organic-msg','in','Hola',$4,'received')`,[workspaceId,account,conversation,'2026-11-12T15:00:00.000Z'])
+  await messageEvent('organic-event',{message:{platformMessageId:'organic-msg'}})
+  const organic=await db.query<{kind:string}>('select kind from public.koi_lead_ad_origins where lead_id=$1',[lead])
+  assert.equal(organic.rows[0]?.kind,'organic')
+  assert.equal((await db.query('select 1 from koi_private.stats_first_touch where conversation_id=$1',[conversation])).rows.length,0)
+  const creative={referral:{source_type:'ad',source_id:'880',ctwa_clid:'creative-click',headline:'Sucesiones',body:'Escribinos',image_url:'https://cdn.example/a.jpg',source_url:'https://fb.me/ad'},
+    adAttribution:{adId:'880',name:'Video sucesiones',campaignId:'300',campaignName:'Marzo',adSetId:'301',adSetName:'Tucumán'}}
+  await db.query("insert into koi_private.inbox_events(workspace_id,account_id,external_id,kind,payload) values ($1,$2,'creative-event','message.received',$3)",[
+    workspaceId,account,JSON.stringify({message:{platformMessageId:'organic-msg',metadata:creative.referral?{referral:creative.referral}:{}},metadata:{...creative,referral:creative.referral}})])
+  const upgraded=await db.query<{kind:string;ad_id:string;ad_name:string;headline:string;campaign_name:string;ad_set_name:string}>('select kind,ad_id,ad_name,headline,campaign_name,ad_set_name from public.koi_lead_ad_origins where lead_id=$1',[lead])
+  assert.equal(upgraded.rows[0]?.kind,'ad')
+  assert.equal(upgraded.rows[0]?.ad_id,'880')
+  assert.equal(upgraded.rows[0]?.headline,'Sucesiones')
+  assert.equal(upgraded.rows[0]?.ad_name,'Video sucesiones')
+  assert.equal(upgraded.rows[0]?.campaign_name,'Marzo')
+  assert.equal(upgraded.rows[0]?.ad_set_name,'Tucumán')
+  const first=await db.query<{ad_id:string}>('select ad_id from public.koi_lead_ad_origins where lead_id=$1',[f.lead])
+  assert.equal(first.rows[0]?.ad_id,'700')
+  const exposed=await db.query<{click:string|null}>(`select column_name as click from information_schema.columns where table_schema='public' and table_name='koi_lead_ad_origins' and column_name='click_id'`)
+  assert.equal(exposed.rows.length,0)
+  await db.query("delete from koi_private.stats_first_touch where ad_id='880'")
+})
 test('gateway statistics rejects mismatched profile/workspace/actor and private tables are not exposed', async()=>{
   for (const data of [{workspaceId:randomUUID()},{profileId:'other'},{actorId:randomUUID()}]) {
     await assert.rejects(command('accounts',data),/scope denied/)

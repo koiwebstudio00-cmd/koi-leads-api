@@ -1,9 +1,10 @@
+import { metadataHasCreativeName, paidAdId, type MetaAdDetails } from '../ads/meta-ad.ts'
 import type { MachineCommand } from '../campaigns/machine-store.ts'
 import { accountRecord,normalizeEvent,ZernioError,type ZernioClient } from './provider.ts'
 
 type Delivery={id:string;lease:string;payload:unknown}
 type SyncJob={id:string;lease:string;externalAccountId:string;channel:'whatsapp'|'instagram';conversation_key:string;cursor:string|null;updated_since:string}
-export function createInboxIngestCycle(command:MachineCommand,provider:ZernioClient,expected:{workspaceId:string;profileId:string},signal?:AbortSignal){
+export function createInboxIngestCycle(command:MachineCommand,provider:ZernioClient,expected:{workspaceId:string;profileId:string;resolveAd?:(adId:string)=>Promise<MetaAdDetails|null>},signal?:AbortSignal){
   const cache=new Map<string,{record:ReturnType<typeof accountRecord>;until:number}>()
   async function resolve(id:string,fresh=false){
     const previous=cache.get(id)
@@ -50,6 +51,15 @@ export function createInboxIngestCycle(command:MachineCommand,provider:ZernioCli
         await command('finish_event',{id:item.id,lease:item.lease,account,
           ...(event.kind==='reaction'?{reaction:event.reaction}:{}),
           ...(event.kind==='message'?{conversation:event.conversation,message:event.message,metadata:event.metadata}:{})})
+        if(event.kind==='message' && expected.resolveAd){
+          const adId=paidAdId(event.metadata)
+          if(adId && !metadataHasCreativeName(event.metadata)){
+            try{
+              const details=await expected.resolveAd(adId)
+              if(details)await command('apply_ad_names',{adId:details.adId,name:details.name,campaignId:details.campaignId,campaignName:details.campaignName,adSetId:details.adSetId,adSetName:details.adSetName,headline:details.headline,body:details.body,imageUrl:details.imageUrl})
+            }catch{console.error(JSON.stringify({event:'ad_name_lookup_failed'}))}
+          }
+        }
       }catch(error){await failed('fail_event',item,error)}
     }
     if(signal?.aborted)return worked

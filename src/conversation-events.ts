@@ -11,6 +11,30 @@ const reactionTimestamp = z.union([
   protobufLong.transform(({low,high}) => high * 2 ** 32 + (low >>> 0)).pipe(milliseconds),
 ])
 const quoteSchema = z.object({ stanzaId: providerKey, quotedMessage: z.unknown().optional() })
+const externalAdReply = z.object({
+  sourceId: z.string().max(200).optional(),
+  sourceUrl: z.string().max(2000).optional(),
+  sourceType: z.string().max(40).optional(),
+  title: z.string().max(500).optional(),
+  body: z.string().max(2000).optional(),
+  thumbnailUrl: z.string().max(2000).optional(),
+  mediaUrl: z.string().max(2000).optional(),
+  ctwaClid: z.string().max(500).optional(),
+}).partial()
+function adReferral(value: unknown) {
+  const context = z.object({ externalAdReply: z.unknown().optional() }).safeParse(value)
+  const parsed = externalAdReply.safeParse(context.success ? context.data.externalAdReply : undefined)
+  if (!parsed.success || (!parsed.data.sourceId && !parsed.data.ctwaClid)) return undefined
+  return {
+    sourceId: parsed.data.sourceId ?? null,
+    sourceType: parsed.data.sourceType ?? null,
+    sourceUrl: parsed.data.sourceUrl ?? null,
+    title: parsed.data.title ?? null,
+    body: parsed.data.body ?? null,
+    imageUrl: parsed.data.mediaUrl || parsed.data.thumbnailUrl || null,
+    ctwaClid: parsed.data.ctwaClid ?? null,
+  }
+}
 const mediaSchema = z.object({ contextInfo: z.unknown().optional(), mimetype: z.string().optional(), fileName: z.string().max(500).optional(), caption: z.string().max(10000).optional() })
 const content = z.object({
   conversation: z.string().max(10000).optional(), extendedTextMessage: z.object({ text: z.string().max(10000), contextInfo: z.unknown().optional() }).optional(),
@@ -51,7 +75,9 @@ export function conversationEvents(event: string, instance: string, rows: unknow
     }
     const sticker = body.data.stickerMessage
     const media = body.data.imageMessage ?? body.data.documentMessage ?? body.data.audioMessage ?? sticker
-    const quote = quoteSchema.safeParse(parsed.data.contextInfo ?? body.data.extendedTextMessage?.contextInfo ?? media?.contextInfo)
+    const context = parsed.data.contextInfo ?? body.data.extendedTextMessage?.contextInfo ?? media?.contextInfo
+    const quote = quoteSchema.safeParse(context)
+    const referral = adReferral(context)
     const quoted = quote.success ? content.safeParse(quote.data.quotedMessage).data : undefined
     const quoteText = quoted?.conversation ?? quoted?.extendedTextMessage?.text ?? quoted?.imageMessage?.caption ?? quoted?.documentMessage?.caption
       ?? (quoted?.stickerMessage ? 'Sticker' : quoted?.imageMessage ? 'Imagen' : quoted?.audioMessage ? 'Audio' : quoted?.documentMessage ? 'Documento' : undefined)
@@ -60,6 +86,7 @@ export function conversationEvents(event: string, instance: string, rows: unknow
     if (!text && !media) return []
     return [{ instance, kind: 'message', providerId: key.id, peer: canonical, phone: phoneJid.exec(canonical)?.[1],
       quoteId: quote.success ? quote.data.stanzaId : undefined, quoteText: quoteText?.slice(0, 250),
+      ...(referral ? { adReferral: referral } : {}),
       outbound: key.fromMe, historical: event === 'messages.set', text: text || (supportedMime.success ? '' : 'Adjunto de WhatsApp'),
       name: key.fromMe ? undefined : pushName, sentAt: messageTimestamp ? new Date(messageTimestamp * 1000).toISOString() : undefined,
       fileName: supportedMime.success ? media?.fileName?.slice(0,120) || (sticker ? 'Sticker.webp' : body.data.audioMessage ? 'Audio de WhatsApp' : body.data.imageMessage ? 'Imagen de WhatsApp' : 'Documento de WhatsApp') : undefined,

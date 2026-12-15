@@ -7,6 +7,7 @@ import { createCampaignStore } from './campaigns/store.ts'
 import type { CampaignCommand } from './campaigns/contracts.ts'
 import { z } from 'zod'
 import { createImportStore, type ImportStore } from './import-store.ts'
+import type { LeadSnapshot } from './statistics/meta-match.ts'
 
 export class ApiError extends Error {
   status: number
@@ -30,6 +31,7 @@ export type UserStore = {
   list: (page: number, search: string) => Promise<ListPage>
   create: (input: ListInput, requestId: string) => Promise<LeadList>
   update: (id: string, input: ListInput) => Promise<LeadList>
+  leadSources?: (from: string, to: string) => Promise<{ leads: LeadSnapshot[]; truncated: boolean }>
 }
 export type Authorize = (token: string) => Promise<UserStore>
 
@@ -108,6 +110,24 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
         databaseError(error)
         if (!data) throw new ApiError(404, 'No encontramos esa base.')
         return listSchema.parse(data)
+      },
+      async leadSources(from, to) {
+        const leadSource = z.object({
+          id: z.uuid(), source: z.string(), product: z.string(), created_at: z.string(),
+          extra: z.record(z.string(), z.unknown()).nullable().optional(),
+        })
+        const leads: LeadSnapshot[] = []
+        for (let page = 0; page < 10; page++) {
+          const start = page * 1000
+          const { data, error } = await client.from('koi_leads').select('id,source,product,extra,created_at')
+            .eq('workspace_id', membership.workspace_id).is('deleted_at', null)
+            .gte('created_at', from).lt('created_at', to).order('id', { ascending: true }).range(start, start + 999)
+          if (error) throw new ApiError(503, 'No pudimos cruzar los leads del período.')
+          const rows = z.array(leadSource).parse(data ?? [])
+          for (const row of rows) leads.push({ id: row.id, source: row.source, product: row.product, extra: row.extra ?? {}, createdAt: row.created_at })
+          if (rows.length < 1000) return { leads, truncated: false }
+        }
+        return { leads, truncated: true }
       },
     }
   }

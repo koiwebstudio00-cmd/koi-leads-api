@@ -10,6 +10,7 @@ import { createChatMedia, createChatMediaRelay, type SyncChatHistory } from './c
 import { conversationEvents } from './conversation-events.ts'
 import { createWhatsAppManager } from './whatsapp.ts'
 import { createApp } from './app.ts'
+import { createMetaAdsService } from './statistics/meta-service.ts'
 import { createStatisticsService } from './statistics/service.ts'
 import { createAdsStatistics } from './statistics/ads.ts'
 import { createInstagramStatistics } from './statistics/instagram.ts'
@@ -40,6 +41,17 @@ const inbox=inboxMachine?createInboxService({command:inboxMachine.command,templa
   workspaceId:config.KOI_ZERNIO_WORKSPACE_ID!,profileId:config.ZERNIO_PROFILE_ID!,origin:config.KOI_APP_ORIGIN}):undefined
 const inboxWebhook=inboxMachine?createInboxWebhook(config.ZERNIO_WEBHOOK_SECRET!,inboxMachine.command):undefined
 const inboxMedia=config.ZERNIO_API_KEY?createInboxReadMedia(createZernioClient(config.ZERNIO_API_KEY),config.ZERNIO_API_KEY):undefined
+const metaWorkspace = config.META_WORKSPACE_ID ?? config.KOI_ZERNIO_WORKSPACE_ID ?? config.KOI_EVOLUTION_WORKSPACE_ID
+const metaAds = createMetaAdsService({
+  accessToken: config.META_ACCESS_TOKEN,
+  accountIds: config.META_AD_ACCOUNT_IDS ?? [],
+  appSecret: config.META_APP_SECRET,
+  graphVersion: config.META_GRAPH_VERSION ?? 'v25.0',
+  workspaceId: metaWorkspace,
+  inbox: inboxMachine && config.ZERNIO_PROFILE_ID && config.KOI_ZERNIO_WORKSPACE_ID ? {
+    command: inboxMachine.statistics, profileId: config.ZERNIO_PROFILE_ID, workspaceId: config.KOI_ZERNIO_WORKSPACE_ID,
+  } : undefined,
+})
 const statistics = inboxMachine && config.ZERNIO_API_KEY && config.ZERNIO_PROFILE_ID && config.KOI_ZERNIO_WORKSPACE_ID
   ? createStatisticsService({
       command: inboxMachine.statistics, origin: config.KOI_APP_ORIGIN, workspaceId:config.KOI_ZERNIO_WORKSPACE_ID,
@@ -49,7 +61,7 @@ const statistics = inboxMachine && config.ZERNIO_API_KEY && config.ZERNIO_PROFIL
   : undefined
 const sensitive=sensitiveServices(config.KOI_SUPABASE_URL,config.KOI_SUPABASE_PUBLISHABLE_KEY,readVaultKeys(process.env.KOI_VAULT_KEYS,process.env.KOI_VAULT_KEY_VERSION))
 const push=createPushService(process.env)
-const server = createApp({ push, sensitive, statistics, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
+const server = createApp({ push, sensitive, statistics, metaAds, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
 server.listen(config.PORT, '0.0.0.0', () => console.log(`Koi API listening on ${config.PORT}`))
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

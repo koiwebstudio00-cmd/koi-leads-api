@@ -26,6 +26,12 @@ La ampliación multimedia de Inbox incorpora adjuntos, notas de voz y reacciones
 
 El panel de anuncios a WhatsApp vincula la inversión con las consultas recibidas en el inbox oficial. El panel de Instagram consulta las métricas de la cuenta profesional para el período elegido. Las conexiones, cobertura y verificaciones se describen en [Estadísticas de WhatsApp e Instagram](docs/estadisticas-canales.md).
 
+## Meta Ads
+
+`GET /api/crm/stats/meta` lee la Marketing API (Graph Insights) de las cuentas indicadas en el servidor. Devuelve campaña, conjunto y anuncio, con inversión, impresiones, alcance, clics, CTR, CPC, CPM, resultados y costo por resultado, más totales y la serie diaria. Cruza esos ids con el origen de los leads y, si Inbox está configurado, con las consultas de WhatsApp ya atribuidas. Sin token responde `not_configured`; con token vencido responde `expired` y, si había una consulta reciente, muestra esos números marcados como desactualizados. La guía de token, permisos y límites del cruce está en [Estadísticas de Meta Ads](docs/estadisticas-meta.md).
+
+El frontend que dibuja Estadísticas vive en `koi-leads-web`, fuera de este repositorio. Esta API no agrega la pestaña por sí sola.
+
 ## Desarrollo
 
 Requiere Node.js 24.14.0 y npm.
@@ -69,8 +75,13 @@ Copiar `.env.example` y completar los valores en el entorno del servidor. No sub
 | `EVOLUTION_API_KEY` | Clave existente de Evolution, solo en el servidor |
 | `EVOLUTION_INSTANCE_NAME` | Nombre exacto de la instancia conectada |
 | `KOI_EVOLUTION_WORKSPACE_ID` | UUID del espacio Koi, distinto de la referencia de Supabase |
+| `META_ACCESS_TOKEN` | Token de sistema o de larga duración con `ads_read`. Vacío desactiva el informe |
+| `META_AD_ACCOUNT_IDS` | Cuentas `act_…` separadas por coma. Hasta 10. También acepta el número sin prefijo |
+| `META_APP_SECRET` | Opcional. Si está, cada llamada envía `appsecret_proof` |
+| `META_GRAPH_VERSION` | Opcional. Por defecto `v25.0` |
+| `META_WORKSPACE_ID` | UUID del espacio que puede ver el informe. Si falta, se usa el de Zernio o Evolution |
 
-Las cuatro variables de Evolution se completan juntas. Si todas están vacías, la API funciona y devuelve `not_configured`; una configuración parcial impide el arranque. La API verifica cada token con Supabase y nunca usa una clave `service_role` para saltar RLS.
+Las cuatro variables de Evolution se completan juntas. El token y las cuentas de Meta también se completan juntos. Un token vencido no tumba el proceso: el informe responde `expired`. Si todas están vacías, la API funciona y devuelve `not_configured`; una configuración parcial impide el arranque. La API verifica cada token con Supabase y nunca usa una clave `service_role` para saltar RLS.
 
 Para escuchar archivos recibidos en el chat local con la base del estudio, configurá `KOI_RELAY_CHAT_MEDIA=true` en la API. La descarga se hace desde la API de Koi con la sesión del usuario. Esta opción solo se admite con un origen local.
 

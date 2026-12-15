@@ -24,6 +24,19 @@ const configSchema = z.object({
   EVOLUTION_API_KEY: optional(z.string().min(16).max(512).regex(/^[\x21-\x7e]+$/)),
   EVOLUTION_INSTANCE_NAME: optional(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)),
   KOI_EVOLUTION_WORKSPACE_ID: optional(z.uuid()),
+  META_ACCESS_TOKEN: optional(z.string().min(20).max(4096).regex(/^[\x21-\x7e]+$/)),
+  META_AD_ACCOUNT_IDS: optional(z.string().max(2000).transform((value, ctx) => {
+    const normalized = value.split(',').map(item => item.trim()).filter(Boolean).map(item => /^\d{3,20}$/.test(item) ? `act_${item}` : /^act_\d{3,20}$/.test(item) ? item : '')
+    const unique = [...new Set(normalized)]
+    if (!normalized.length || normalized.some(item => !item) || unique.length > 10) {
+      ctx.addIssue({ code: 'custom', message: 'Cuentas publicitarias inválidas' })
+      return z.NEVER
+    }
+    return unique
+  })),
+  META_APP_SECRET: optional(z.string().min(16).max(256).regex(/^[\x21-\x7e]+$/)),
+  META_GRAPH_VERSION: optional(z.string().regex(/^v(?:2[1-9]|[3-9]\d)\.\d$/)),
+  META_WORKSPACE_ID: optional(z.uuid()),
 }).superRefine((value, context) => {
   const inboxFields=['KOI_INBOX_GATEWAY_DATABASE_URL','ZERNIO_API_KEY','ZERNIO_WEBHOOK_SECRET','ZERNIO_PROFILE_ID','KOI_ZERNIO_WORKSPACE_ID'] as const
   if(inboxFields.some(key=>value[key]!==undefined))for(const key of inboxFields)if(!value[key])context.addIssue({code:'custom',path:[key],message:'Completá la conexión Inbox'})
@@ -32,6 +45,12 @@ const configSchema = z.object({
     context.addIssue({ code: 'custom', path: ['KOI_RELAY_CHAT_MEDIA'], message: 'Disponible solo para la app local' })
   }
   if (Boolean(value.KOI_WEBHOOK_DATABASE_URL) !== Boolean(value.KOI_EVOLUTION_WEBHOOK_SECRET) || (value.KOI_WEBHOOK_DATABASE_URL && !value.EVOLUTION_INSTANCE_NAME)) context.addIssue({ code: 'custom', path: ['KOI_WEBHOOK_DATABASE_URL'], message: 'Completá la configuración del webhook' })
+  if (Boolean(value.META_ACCESS_TOKEN) !== Boolean(value.META_AD_ACCOUNT_IDS?.length)) {
+    context.addIssue({ code: 'custom', path: ['META_ACCESS_TOKEN'], message: 'Completá la conexión de Meta Ads' })
+  }
+  if (value.META_ACCESS_TOKEN && !value.META_WORKSPACE_ID && !value.KOI_ZERNIO_WORKSPACE_ID && !value.KOI_EVOLUTION_WORKSPACE_ID) {
+    context.addIssue({ code: 'custom', path: ['META_WORKSPACE_ID'], message: 'Indicá el espacio de Meta Ads' })
+  }
   const fields = ['EVOLUTION_PUBLIC_URL', 'EVOLUTION_API_KEY', 'EVOLUTION_INSTANCE_NAME', 'KOI_EVOLUTION_WORKSPACE_ID'] as const
   if (fields.some(field => value[field] !== undefined)) {
     for (const field of fields) if (!value[field]) context.addIssue({ code: 'custom', path: [field], message: 'Completá la conexión Evolution' })

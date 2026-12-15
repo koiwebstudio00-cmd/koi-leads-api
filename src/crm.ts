@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { leadInput, phoneInput } from './lead-input.ts'
 import { financeRoute } from './finance.ts'
+import { studioTaskError, studioTaskRoute } from './tasks/routes.ts'
 import { deliveryRoute } from './delivery.ts'
 import { clientRoute } from './clients.ts'
 import { projectRoute } from './projects.ts'
@@ -61,6 +62,11 @@ export function createCrmStore(client:SupabaseClient):CrmCommand {
       if(code==='PT409'||code==='23505')throw new ApiError(409,'El registro cambió. Actualizá Finanzas.')
       if(result.error&&['23514','23503','23502','22023','22003','22008'].includes(code??''))throw new ApiError(422,'Revisá el importe, las fechas y las asociaciones.')
       if(result.error)throw new ApiError(503,'No pudimos consultar Finanzas.')
+      return result.data
+    }
+    if(action.startsWith('studio:')){
+      const result=await client.rpc('koi_studio_task_command',{action:action.slice(7),p:data})
+      studioTaskError(result.error)
       return result.data
     }
     if(action.startsWith('delivery:')){
@@ -160,6 +166,7 @@ async function withAdOrigins(command:CrmCommand, data:unknown) {
 export async function crmRoute(request:IncomingMessage,url:URL,command:CrmCommand,readBody:()=>Promise<unknown>) {
   const path=url.pathname.replace('/api/crm','')
   if(path==='/finance'||path.startsWith('/finance/'))return financeRoute(request,path,url,command,readBody)
+  if(path==='/studio-tasks'||path.startsWith('/studio-tasks/'))return studioTaskRoute(request,path,url,command,readBody)
   if(path==='/delivery'||path.startsWith('/delivery/'))return deliveryRoute(request,path,url,command,readBody)
   if (/^\/clients(?:\/|$)|^\/(?:leads\/[^/]+\/client|projects\/[^/]+\/clients)$/.test(path)) return clientRoute(request,path,command,readBody)
   if (/^\/(projects(?:\/|$)|leads\/[^/]+\/projects(?:\/|$))/.test(path)) return projectRoute(request,path,url,command,readBody)

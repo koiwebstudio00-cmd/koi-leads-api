@@ -16,6 +16,7 @@ import { ApiError, type Authorize } from './store.ts'
 import { parseInWorker, parseOptionsSchema } from './import-service.ts'
 import { IMPORT_LIMITS } from './contracts/imports.ts'
 import type { EvolutionConnection } from './evolution.ts'
+import { fillAdAccounts } from './ads/ad-account.ts'
 
 const inputSchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -103,7 +104,7 @@ export function createApp(options: { push?:PushService; sensitive?:SensitiveServ
         if(posting && activeInboxPosts>=4)throw new ApiError(429,'Hay varios archivos en cola. Volvé a intentar en unos segundos.')
         if(posting)activeInboxPosts++
         try{
-          send(200,await inboxReadRoute(request,url,store.inbox,limit=>readBody(request,limit),options.inboxMedia,options.inboxSendEnabled,options.inboxRichEnabled))
+          send(200,fillAdAccounts(await inboxReadRoute(request,url,store.inbox,limit=>readBody(request,limit),options.inboxMedia,options.inboxSendEnabled,options.inboxRichEnabled)))
         }finally{if(posting)activeInboxPosts--}
         return
       }
@@ -132,7 +133,7 @@ export function createApp(options: { push?:PushService; sensitive?:SensitiveServ
         const relay = options.relayChatMedia
         const result = await chatRoute(request, url, store.chat, limit => readBody(request, limit), options.readChatMedia, options.syncChatHistory,
           relay ? lookup => relay(token, lookup) : undefined)
-        send(result.status, result.data); return
+        send(result.status, fillAdAccounts(result.data)); return
       }
       if (path.startsWith('/api/crm/stats/')) {
         if (!options.statistics) throw new ApiError(503,'La integración de estadísticas todavía no está configurada.')
@@ -141,7 +142,7 @@ export function createApp(options: { push?:PushService; sensitive?:SensitiveServ
       }
       if (path.startsWith('/api/crm/')) {
         if (!store.crm) throw new ApiError(503, 'CRM no disponible.')
-        const result = await crmRoute(request, url, store.crm, () => readBody(request, path==='/api/crm/delivery/files' ? 7000000 : 524288)); send(result.status, result.data); return
+        const result = await crmRoute(request, url, store.crm, () => readBody(request, path==='/api/crm/delivery/files' ? 7000000 : 524288)); send(result.status, fillAdAccounts(result.data)); return
       }
       if (path === '/api/campaigns' || path.startsWith('/api/campaigns/')) {
         if (!store.campaigns) throw new ApiError(503, 'Campañas no disponibles.')

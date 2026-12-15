@@ -8,6 +8,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --chown=node:node src ./src
+COPY --chown=node:node supabase/migrations ./supabase/migrations
 COPY --chown=node:node certs ./certs
 USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["node","src/inbox/worker-health.ts"]

@@ -19,6 +19,7 @@ import { createEvolutionConnection } from './evolution.ts'
 
 import { createMachineStore } from './campaigns/machine-store.ts'
 import { createWebhook } from './campaigns/webhook.ts'
+import { runSchemaMigrations } from './schema-migrations.ts'
 
 const config = readConfig(process.env)
 const evolution = config.EVOLUTION_PUBLIC_URL && config.EVOLUTION_API_KEY && config.EVOLUTION_INSTANCE_NAME && config.KOI_EVOLUTION_WORKSPACE_ID
@@ -50,6 +51,7 @@ const statistics = inboxMachine && config.ZERNIO_API_KEY && config.ZERNIO_PROFIL
 const sensitive=sensitiveServices(config.KOI_SUPABASE_URL,config.KOI_SUPABASE_PUBLISHABLE_KEY,readVaultKeys(process.env.KOI_VAULT_KEYS,process.env.KOI_VAULT_KEY_VERSION))
 const push=createPushService(process.env)
 const server = createApp({ push, sensitive, statistics, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
+await runSchemaMigrations(process.env)
 server.listen(config.PORT, '0.0.0.0', () => console.log(`Koi API listening on ${config.PORT}`))
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

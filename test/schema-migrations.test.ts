@@ -177,7 +177,7 @@ test('the account-link migration is applied once through the runner and can be e
   assert.equal(statements.some(statement => statement.includes('remember_lead_origin') && statement.includes('on conflict')), true)
   assert.ok(splitSql(pending).length > statements.length)
 
-  const files = await readMigrationFiles(directory)
+  const files = (await readMigrationFiles(directory)).filter(file => file.name <= PENDING)
   const first = await migrate(clientFor(db), files)
   assert.equal(first.outcome, 'applied', first.message)
   assert.equal(first.executedBaseline, false)

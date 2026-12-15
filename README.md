@@ -45,7 +45,8 @@ Las pruebas usan datos sintéticos y PostgreSQL embebido (PGlite); no requieren 
 
 ## Estructura y mantenimiento
 
-- `src/index.ts`: entrada HTTP; conecta CRM, importaciones, campañas, conversaciones, Inbox y estadísticas.
+- `src/index.ts`: entrada HTTP; conecta CRM, importaciones, campañas, conversaciones, Inbox y estadísticas. Al arrancar aplica las migraciones pendientes.
+- `src/schema-migrations.ts`: registro en `public.koi_schema_migrations`, bloqueo de asesoría y línea de base del historial ya aplicado a mano.
 - `src/worker-entry.ts`: entrada Docker de campañas o chats según `KOI_WORKER_KIND`; los comandos npm también permiten iniciar cada worker directamente.
 - `src/inbox/ingest-worker.ts` y `src/inbox/worker-health.ts`: proceso y comprobación de salud de Inbox.
 - `src/import-worker.ts`: análisis de archivos en un hilo iniciado por el servicio de importaciones.
@@ -69,6 +70,8 @@ Copiar `.env.example` y completar los valores en el entorno del servidor. No sub
 | `EVOLUTION_API_KEY` | Clave existente de Evolution, solo en el servidor |
 | `EVOLUTION_INSTANCE_NAME` | Nombre exacto de la instancia conectada |
 | `KOI_EVOLUTION_WORKSPACE_ID` | UUID del espacio Koi, distinto de la referencia de Supabase |
+| `KOI_MIGRATION_DATABASE_URL` | Conexión directa o Session Pooler (puerto 5432) con permiso para crear tablas. La API la usa al arrancar. No es el Transaction Pooler (6543) ni un login de Inbox. `KOI_ADMIN_DATABASE_URL` vale igual |
+| `META_ACCESS_TOKEN` | Solo en el worker de ingreso. Completa el nombre real del anuncio. Si falta, el worker sigue sin llamar a Meta |
 
 Las cuatro variables de Evolution se completan juntas. Si todas están vacías, la API funciona y devuelve `not_configured`; una configuración parcial impide el arranque. La API verifica cada token con Supabase y nunca usa una clave `service_role` para saltar RLS.
 
@@ -83,7 +86,7 @@ Para escuchar archivos recibidos en el chat local con la base del estudio, confi
 5. Domain: **api-leads.koistudio.com.ar**, path **/**, puerto interno **3001**, HTTPS/Let's Encrypt. El DNS debe apuntar al VPS.
 6. Deploy y comprobar `https://api-leads.koistudio.com.ar/health`.
 
-La imagen no contiene archivos `.env`, tests, migraciones ni código del frontend. Corre como usuario `node`. El despliegue no ejecuta migraciones automáticamente.
+La imagen no contiene archivos `.env`, tests ni código del frontend. Sí incluye `supabase/migrations`. Corre como usuario `node`. Al arrancar, `koi-api` aplica sola las migraciones que todavía no están en `public.koi_schema_migrations`.
 
 En el repositorio del frontend configurar antes del build:
 
@@ -95,9 +98,17 @@ El frontend también necesita su URL y clave publishable de Supabase. Nunca debe
 
 ## Base de datos
 
-`supabase/migrations` conserva las versiones ya aplicadas en el proyecto Koi. No volver a ejecutar esos archivos manualmente sobre la base existente. `supabase/bootstrap.sql` es una plantilla para asignar un administrador existente en Auth; no cambia contraseñas ni envía invitaciones.
+Al arrancar, la API toma un advisory lock de Postgres para que otra réplica o el worker de ingreso no migren al mismo tiempo. Cada archivo pendiente corre en su propia transacción. Si uno falla, esa transacción se revierte, el error queda en el log y la API igual empieza a escuchar: un archivo mal formado no tira el servicio.
 
-La migración `koi_retire_legacy_access` cerró el acceso por API de las tablas del proyecto anterior, conservando sus datos. Las migraciones posteriores deben crearse como archivos nuevos y verificarse antes de aplicarse.
+La primera vez el historial viejo no se vuelve a ejecutar. Esas migraciones ya se aplicaron a mano y no tienen registro. Si existe `public.koi_lead_ad_origins`, el arranque marca como aplicadas todas las versiones hasta `20261215120000_lead_ad_attribution.sql` inclusive, sin ejecutarlas, y después aplica solo las más nuevas (por ejemplo `20261215143000_lead_ad_account_link.sql`). Si esa tabla no existe, aplica `20261215120000_lead_ad_attribution.sql` y luego las posteriores.
+
+Hace falta `KOI_MIGRATION_DATABASE_URL` en el servicio `koi-api` de Dokploy: la misma conexión directa o Session Pooler que `KOI_ADMIN_DATABASE_URL`, puerto 5432, con un rol que pueda crear tablas. Los logins `koi_inbox_gateway` y `koi_inbox_ingest` no pueden. El Transaction Pooler (6543) tampoco sirve para el lock. La imagen ya define `KOI_DATABASE_CA_FILE`. Si la variable no está, la API arranca y deja `schema_migrations_skipped` en el log. Podés repetir la misma variable en el worker de ingreso; si no está ahí, migra igual la API.
+
+El worker de ingreso completa los nombres de anuncios que todavía son solo el titular, usando `META_ACCESS_TOKEN`. Sin ese token no llama a Meta y el ingreso de mensajes sigue. No hace falta ejecutar `scripts/backfill-ad-names.ts` en el despliegue.
+
+`supabase/bootstrap.sql` es una plantilla para asignar un administrador existente en Auth; no cambia contraseñas ni envía invitaciones.
+
+La migración `koi_retire_legacy_access` cerró el acceso por API de las tablas del proyecto anterior, conservando sus datos. Las migraciones posteriores se agregan como archivos nuevos. El arranque de la API las aplica; no hace falta correrlas a mano.
 
 ## Verificación operativa y rollback
 
@@ -153,7 +164,7 @@ Migraciones de esta entrega, aplicadas al proyecto Koi el 6/11/2026:
 
 El trigger actualiza la etapa dentro de la transacción que registra el resultado del worker. El rol interno solo puede modificar stage conforme a su política RLS. Un resultado aceptado no garantiza entrega o lectura. Los reintentos del mismo resultado no repiten el cambio y ninguna etapa posterior retrocede.
 
-Para desarrollo local, configurar `KOI_APP_ORIGIN=http://localhost:5173`, iniciar la API con `npm run dev` y el frontend en otra terminal. El worker se inicia por separado con `npm run worker` y requiere la configuración de la guía de despliegue. Los procesos locales quedan detenidos al cerrar esta entrega. Un commit no despliega servicios ni ejecuta migraciones.
+Para desarrollo local, configurar `KOI_APP_ORIGIN=http://localhost:5173`, iniciar la API con `npm run dev` y el frontend en otra terminal. El worker se inicia por separado con `npm run worker` y requiere la configuración de la guía de despliegue. Los procesos locales quedan detenidos al cerrar esta entrega. Un commit no despliega servicios. En Dokploy las migraciones se aplican cuando arranca la API.
 
 
 ## Gestión de leads y dos campañas

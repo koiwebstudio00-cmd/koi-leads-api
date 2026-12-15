@@ -2,7 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { referralMetadata, normalizeEvent } from '../src/inbox/provider.ts'
 import { conversationEvents } from '../src/conversation-events.ts'
-import { fetchMetaAd, metadataHasCreativeName, paidAdId, parseMetaAd } from '../src/ads/meta-ad.ts'
+import { DEFAULT_META_AD_ACCOUNT_ID, adAccountFallback, fillAdAccounts, normalizeAdAccountId } from '../src/ads/ad-account.ts'
+import { backfillUnresolvedAds } from '../src/ads/backfill-ad-names.ts'
+import { fetchMetaAd, metadataHasAccount, metadataHasCreativeName, metadataHasDistinctAdName, paidAdId, parseMetaAd } from '../src/ads/meta-ad.ts'
 
 // Sample Click-to-WhatsApp webhook. source_id is the Meta ad id.
 const ctwaWebhook = {
@@ -78,10 +80,11 @@ test('Evolution externalAdReply becomes an ad referral and a plain message does 
 })
 
 test('Meta ad lookup parses creative names and degrades without a token or on failure', async () => {
-  const parsed = parseMetaAd('77', { id: '77', name: 'Reels divorcio', campaign: { id: '900', name: 'Casadey' }, adset: { id: '800', name: 'Tucumán' }, creative: { title: 'Consultá', body: 'Hoy', image_url: 'https://cdn.example/a.jpg' } })
+  const parsed = parseMetaAd('77', { id: '77', name: 'Reels divorcio', account_id: 'act_555001', campaign: { id: '900', name: 'Casadey' }, adset: { id: '800', name: 'Tucumán' }, creative: { title: 'Consultá', body: 'Hoy', image_url: 'https://cdn.example/a.jpg' } })
   assert.equal(parsed?.campaignName, 'Casadey')
   assert.equal(parsed?.headline, 'Consultá')
   assert.equal(parsed?.adSetName, 'Tucumán')
+  assert.equal(parsed?.accountId, '555001')
   assert.equal(parseMetaAd('77', { id: '78', name: 'Otro' }), null)
   assert.equal(parseMetaAd('77', { error: { code: 190, message: 'bad token' } }), null)
   let called = 0
@@ -93,4 +96,34 @@ test('Meta ad lookup parses creative names and degrades without a token or on fa
   assert.equal(missed, null)
   const denied = await fetchMetaAd('77', 'token-secret', async () => new Response('no', { status: 401 }))
   assert.equal(denied, null)
+})
+
+test('a configured ad account fills only ads that do not already name one', () => {
+  assert.equal(normalizeAdAccountId('act_1234567890'), '1234567890')
+  assert.equal(normalizeAdAccountId('12'), null)
+  assert.equal(adAccountFallback({ META_AD_ACCOUNT_ID: 'act_999000111' }), '999000111')
+  const filled = fillAdAccounts({
+    leads: [{ id: '1', adOrigin: { kind: 'ad', id: '700', name: 'Cubiko' } }, { id: '2', adOrigin: { kind: 'organic' } }],
+    conversation: { ad_origin: { kind: 'ad', id: '700', adAccountId: 'act_420000111' } },
+  }, '999000111') as { leads: { adOrigin: { adAccountId?: string } }[]; conversation: { ad_origin: { adAccountId: string } } }
+  assert.equal(filled.leads[0]?.adOrigin.adAccountId, '999000111')
+  assert.equal(filled.leads[1]?.adOrigin.adAccountId, undefined)
+  assert.equal(filled.conversation.ad_origin.adAccountId, '420000111')
+  assert.equal(metadataHasAccount({ adAttribution: { adAccountId: 'act_420000111' } }), true)
+  assert.equal(metadataHasAccount({ adAttribution: { name: 'Cubiko' } }), false)
+  assert.equal(metadataHasDistinctAdName({ adAttribution: { name: 'Pedí tu demo de Cubiko AI' }, referral: { headline: 'Pedí tu demo de Cubiko AI' } }), false)
+  assert.equal(metadataHasDistinctAdName({ adAttribution: { name: 'AD VID 2 | Si en tu inmobiliaria las consultas' }, ctwa_headline: 'Pedí tu demo de Cubiko AI' }), true)
+  assert.equal(adAccountFallback({}), DEFAULT_META_AD_ACCOUNT_ID)
+})
+
+test('backfill asks Graph once per unresolved ad and stores the returned name', async () => {
+  const applied: Record<string, unknown>[] = []
+  const report = await backfillUnresolvedAds(async <T>(action: string, data: Record<string, unknown>) => {
+    if (action === 'list_unresolved_ads') return ['120253449913490324'] as T
+    applied.push(data)
+    return {} as T
+  }, async () => ({ adId: '120253449913490324', name: 'AD VID 2 | Si en tu inmobiliaria las consultas', campaignId: '1', campaignName: 'C01 | ABO | Testeo Anuncios + Publicos | Whatsapp | 09/12/2026', adSetId: '2', adSetName: 'Tucumán', headline: 'Pedí tu demo de Cubiko AI', body: null, imageUrl: null, accountId: '1824736395281654' }), '1824736395281654')
+  assert.equal(report.updated, 1)
+  assert.equal(applied[0]?.name, 'AD VID 2 | Si en tu inmobiliaria las consultas')
+  assert.equal(applied[0]?.campaignName, 'C01 | ABO | Testeo Anuncios + Publicos | Whatsapp | 09/12/2026')
 })

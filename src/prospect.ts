@@ -21,6 +21,7 @@ const aliases: Record<string, string> = {
   observacion: 'observation',
   evidencia: 'evidence',
   verificado: 'verified',
+  consentimiento: 'consent',
   no_contactar: 'do_not_contact',
   producto: 'product',
   correo: 'email',
@@ -51,6 +52,8 @@ export function intake(csv: string) {
     )
   return parsed.data.map((row) => ({
     ...row,
+    ...(row.consent ? { consent: row.consent.toLowerCase() } : {}),
+    // Preserve legacy batch fingerprints. Verification is enforced at the RPC boundary.
     phone: row.phone || row.whatsapp || '',
     source_id: row.source_id || row.id || '',
   }))
@@ -68,6 +71,7 @@ export async function prospect(
         'metrics',
         'meetings',
         'meeting',
+        'history',
         'verify',
         'preview',
         'commit',

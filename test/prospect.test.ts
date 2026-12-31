@@ -31,7 +31,7 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         actor,
       ])
       return (
-        await tx.query<{ result: any }>('select koi_prospect($1,$2) result', [
+        await tx.query<{ result: any }>('select koi_radar_v2($1,$2) result', [
           op,
           JSON.stringify(p),
         ])
@@ -120,6 +120,15 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
       destination: item.profile.email,
       channel: 'email',
     }
+    assert.equal(item.profile.verified, false)
+    await assert.rejects(doOp('draft', draft))
+    await doOp('verify', {
+      channel: 'email',
+      offer: 'A',
+      confirmed: true,
+      observation: 'tu curso',
+      evidence: 'web',
+    })
     await doOp('draft', draft)
     await assert.rejects(
       call('approve', { id, revision, draft: { ...draft, body: 'otro' } }),
@@ -169,7 +178,7 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     await assert.rejects(doOp('queue', job))
     if (!times.length) {
       await assert.rejects(
-        db.query("select koi_private.prospect_worker('next','{}')"),
+        db.query("select koi_private.radar_worker_v2('next','{}')"),
         { code: '42501' },
       )
       await db.query(
@@ -185,7 +194,7 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
           await tx.exec('set local role koi_campaign_worker')
           return (
             await tx.query<{ result: any }>(
-              'select koi_private.prospect_worker($1,$2) result',
+              'select koi_private.radar_worker_v2($1,$2) result',
               [op, JSON.stringify(p)],
             )
           ).rows[0]!.result
@@ -220,6 +229,41 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     assert.equal(await read(), null)
   }
   assert.equal(times.length, 10)
+  await t.test(
+    'Denied normalizado, sin verificación heredada ni reapertura por reimportación',
+    async () => {
+      for (const [n, consent] of [
+        '  DENIED  ',
+        'DeNiEd',
+        ' denied ',
+      ].entries()) {
+        const mail = 'denied' + n + '@example.test'
+        const csv = intake(
+          'name,email,source,consent,personal,verified,offer,observation,evidence\nBaja,' +
+            mail +
+            ',qa,' +
+            consent +
+            ',TRUE,TRUE,A,curso,sitio',
+        )
+        assert.equal(csv[0]?.consent, 'denied')
+        assert.equal(
+          (await upload([{ ...csv[0], consent, verified: true }])).rows[0]
+            .blocked,
+          true,
+        )
+        const c = (await call('list')).items.find(
+          (v: any) => v.profile.email === mail,
+        )
+        await assert.rejects(
+          call('draft', { id: c.id, revision: c.revision, body: 'texto' }),
+        )
+        assert.equal(
+          (await upload([{ ...csv[0], consent: 'granted' }])).rows[0].blocked,
+          true,
+        )
+      }
+    },
+  )
   t.diagnostic('Mock ms ' + JSON.stringify(times.map((v) => Math.round(v))))
   await upload([{ ...rows[0], do_not_contact: true }])
   await upload([{ ...rows[0], do_not_contact: false }])
@@ -254,27 +298,42 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
           return (await tx.query<{ result: unknown }>(sql, args)).rows[0]!
             .result
         })
-      const server = createApp({
-        origin: 'https://app.example.test',
-        remote: {
-          origin,
-          clients: [
+      const { configureRemote } = await import('../src/mcp-http.ts')
+      const configured = configureRemote(
+        async (name, args: any) => {
+          if (name === 'koi_mcp_current')
+            return invoke('select koi_mcp_current($1,$2,$3) result', [
+              args.credential,
+              args.kind,
+              JSON.stringify(args.allowed),
+            ])
+          if (name === 'koi_mcp_exchange')
+            return invoke('select koi_mcp_exchange($1) result', [
+              JSON.stringify(args.p),
+            ])
+          assert.equal(name, 'koi_mcp_remote')
+          return invoke('select koi_mcp_remote($1,$2,$3,$4) result', [
+            args.bearer,
+            args.audience,
+            args.tool_name,
+            JSON.stringify(args.args),
+          ])
+        },
+        {
+          KOI_MCP_ORIGIN: origin,
+          KOI_MCP_CLIENTS: JSON.stringify([
             {
               id: client_id,
               redirect: redirect_uri,
               scopes: ['tasks', 'agenda'],
             },
-          ],
-          exchange: (p) =>
-            invoke('select koi_mcp_exchange($1) result', [JSON.stringify(p)]),
-          invoke: (token, res, tool, p) =>
-            invoke('select koi_mcp_remote($1,$2,$3,$4) result', [
-              token,
-              res,
-              tool,
-              JSON.stringify(p),
-            ]),
+          ]),
         },
+      )!
+      const server = createApp({
+        radarEnabled: true,
+        origin: 'https://app.example.test',
+        remote: configured,
         authorize: async (token) => {
           assert.equal(token, authToken)
           return {
@@ -415,6 +474,55 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         200,
       )
       const [entry] = await consent({ op: 'list' })
+      configured.clients[0]!.scopes = ['agenda']
+      assert.equal(
+        (await post('/api/mcp', body, rotated.access_token)).status,
+        401,
+      )
+      configured.clients[0]!.scopes = ['tasks', 'agenda']
+      assert.equal(
+        (await post('/api/mcp', body, rotated.access_token)).status,
+        401,
+      )
+      const newer = await consent({
+        op: 'grant',
+        query,
+        scopes: ['tasks', 'agenda'],
+      })
+      const prev = await (
+        await exchange({
+          ...grant,
+          code: new URL(newer.redirect).searchParams.get('code')!,
+        })
+      ).json()
+      assert.ok(prev.access_token)
+      await consent({ op: 'grant', query, scopes: ['agenda'] })
+      assert.equal(
+        (await post('/api/mcp', body, prev.access_token)).status,
+        401,
+      )
+      assert.equal(
+        (
+          await exchange({
+            grant_type: 'refresh_token',
+            refresh_token: prev.refresh_token,
+          })
+        ).status,
+        400,
+      )
+      assert.equal(
+        (
+          await exchange({
+            grant_type: 'refresh_token',
+            refresh_token: rotated.refresh_token,
+          })
+        ).status,
+        400,
+      )
+      assert.equal(
+        (await post('/api/mcp', body, rotated.access_token)).status,
+        401,
+      )
       assert.equal(await consent({ op: 'revoke', id: entry.id }), true)
       assert.equal(
         (await post('/api/mcp', body, rotated.access_token)).status,
@@ -554,6 +662,22 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         'PT409',
       )
       const held = await command(first, 'claim', claim)
+      const reserved = (await call('list')).items.find(
+        (v: any) => v.id === item.id,
+      )
+      assert.equal(reserved.reservedUntil, held.until)
+      const history = await call('history', { id: item.id })
+      assert.deepEqual(
+        history.map((v: any) => v.action),
+        ['claim'],
+      )
+      assert.deepEqual(Object.keys(history[0]).sort(), [
+        'action',
+        'job',
+        'occurred',
+        'revision',
+      ])
+      assert.deepEqual(await call('history', { id: item.id }, outsider), [])
       await assert.rejects(
         command(first, 'claim', { ...claim, revision: held.revision }),
         { code: 'PT409' },
@@ -643,6 +767,104 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
       await assert.rejects(command(first, 'scopes', {}), { code: '42501' })
     },
   )
+  await t.test(
+    'Baja posterior cancela el primero, permite el segundo e invalida enlaces',
+    async () => {
+      const chosen = (await call('list')).items
+        .filter((i: any) => !i.blocked && i.flow.job === 'ready')
+        .slice(0, 6)
+      const [first, second, third, fourth, fifth, sixth] = chosen
+      for (const c of [first, second])
+        await call('queue', {
+          id: c.id,
+          revision: c.revision,
+          authorized: true,
+          recipe: 'tour',
+          inputs: ['foto'],
+        })
+      const deny = (id: string) =>
+        db.query("update koi_leads set consent='denied' where id=$1", [id])
+      await deny(first.lead)
+      const next = async () =>
+        (
+          await db.query<{ j: any }>(
+            "select koi_private.radar_worker_v2('next','{}') j",
+          )
+        ).rows[0]!.j
+      for (let i = 0; i < 3; i++) assert.equal((await next()).id, second.id)
+      const status = async (id: string) =>
+        (await call('list')).items.find((c: any) => c.id === id)
+      assert.equal((await status(first.id)).flow.job, 'cancelled')
+      const job = await next()
+      assert.ok((await call('start', job)).lease)
+      assert.equal(await next(), null)
+      assert.equal(
+        (
+          await upload([
+            {
+              name: first.profile.name,
+              email: first.profile.email,
+              source: 'replay',
+              personal: true,
+            },
+          ])
+        ).rows[0].blocked,
+        true,
+      )
+      const read = async (ticket: string) =>
+        (await db.query<{ v: any }>('select koi_demo_v2($1) v', [ticket]))
+          .rows[0]!.v
+      const phone = '5491100001234'
+      await db.query('update public.koi_leads set phone=$1 where id=$2', [
+        phone,
+        fifth.lead,
+      ])
+      await call('publish', { id: fifth.id, revision: fifth.revision })
+      const link = (await status(fifth.id)).flow.share
+      assert.ok(await read(link))
+      await db.query(
+        "insert into public.koi_suppressions(workspace_id,phone,reason) values($1,$2,'qa')",
+        [workspace, phone],
+      )
+      assert.equal(await read(link), null)
+      const artifact = {
+        recipe: 'coach',
+        inputs: ['private'],
+        sources: ['private'],
+        prompt: 'private',
+        guide: {
+          knowledge: [
+            {
+              answer: 'respuesta',
+              question: 'consulta',
+              topic: 'tema',
+              evidence: 'private',
+            },
+          ],
+        },
+      }
+      await db.query(
+        'update koi_private.prospect_media set artifact=$1 where candidate=$2',
+        [JSON.stringify(artifact), sixth.id],
+      )
+      await db.query(
+        'update koi_private.prospect_candidates set flow=flow||\'{"recipe":"coach"}\' where id=$1',
+        [sixth.id],
+      )
+      await call('publish', { id: sixth.id, revision: sixth.revision })
+      const data = await read((await status(sixth.id)).flow.share)
+      assert.equal(data.guide.knowledge[0].answer, 'respuesta')
+      assert.ok(!JSON.stringify(data).includes('private'))
+      for (const c of [third, fourth]) {
+        await call('publish', { id: c.id, revision: c.revision })
+        const ticket = (await status(c.id)).flow.share
+        assert.ok(await read(ticket))
+        if (c === third) await deny(c.lead)
+        else await call('block', { id: c.id, revision: c.revision + 1 })
+        assert.equal(await read(ticket), null)
+      }
+    },
+  )
 })
 
 test('El transporte stdio llega al endpoint privado sin compartir la sesión con las herramientas', async (t) => {
@@ -653,6 +875,7 @@ test('El transporte stdio llega al endpoint privado sin compartir la sesión con
   const token = randomUUID(),
     cap = randomUUID()
   const server = createApp({
+    radarEnabled: true,
     origin: 'http://localhost',
     authorize: async (value) => {
       if (value !== token) throw new ApiError(401, 'Sesión inválida')

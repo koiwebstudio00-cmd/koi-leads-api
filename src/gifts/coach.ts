@@ -107,7 +107,16 @@ async function transcribe(data: string, key: string, transport: typeof fetch) {
     'fuente.wav',
   )
   const response = await request('audio/transcriptions', form, key, transport)
-  return z.string().min(10).max(5000).parse(response.text)
+  const duration = z
+    .object({
+      type: z.literal('duration'),
+      seconds: z.number().positive().max(181),
+    })
+    .safeParse(response.usage)
+  return {
+    text: z.string().min(10).max(5000).parse(response.text),
+    seconds: duration.success ? duration.data.seconds : null,
+  }
 }
 export function coachModel() {
   return z
@@ -146,6 +155,7 @@ export async function coach(
   key?: string,
   transport = fetch,
 ) {
+  let audioSeconds: number | null = audio ? null : 0
   if (key) coachModel()
   if (audio) {
     if (!key || inputs.length !== 9) throw Error('audio_requires_permission')
@@ -154,10 +164,9 @@ export async function coach(
       throw Error('ten_sources')
     if (Buffer.byteLength(serialize(written)) > 30000)
       throw Error('input_limit')
-    inputs = [
-      ...inputs,
-      'Audio autorizado | ' + (await transcribe(audio, key, transport)),
-    ]
+    const transcript = await transcribe(audio, key, transport)
+    audioSeconds = transcript.seconds
+    inputs = [...inputs, 'Audio autorizado | ' + transcript.text]
   }
   const sources = parseSources(inputs)
   if (sources.length !== 10) throw Error('ten_sources')
@@ -202,6 +211,14 @@ export async function coach(
   )
     throw Error('incomplete')
   for (const k of parsed.knowledge) {
+    // Quotes may be delimiters added by the model. The enclosed text must still match exactly.
+    const source = sources[k.source - 1]?.text
+    if (
+      !source?.includes(k.evidence) &&
+      /^(?:"[^"]+"|“[^”]+”|«[^»]+»)$/.test(k.evidence)
+    ) {
+      k.evidence = k.evidence.slice(1, -1)
+    }
     if (
       k.evidence.length < 10 ||
       k.evidence.length > 100 ||
@@ -228,7 +245,8 @@ export async function coach(
       prompt,
       provider: model,
     },
-    actual: audio ? null : actual,
-    usage,
+    actual:
+      audioSeconds === null ? null : actual + (audioSeconds * 0.0045) / 60,
+    usage: audio ? { ...usage, audio_seconds: audioSeconds } : usage,
   }
 }

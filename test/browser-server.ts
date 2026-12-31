@@ -86,8 +86,14 @@ await db.query('insert into koi_private.senders(workspace_id,instance) values($1
 await db.query("insert into koi_private.machine_bindings values(session_user,$1,'webhook')",[workspace])
 const inbound:MachineCommand=async <T>(action:string,data:Record<string,unknown>) =>
   (await db.query<{result:T}>('select koi_private.worker_command($1,$2) as result',[action,JSON.stringify(data)])).rows[0]!.result
+// Synthetic capabilities scoped to the embedded test database.
+for(const n of [1,2]) await db.query(
+  "insert into koi_private.prospect_agents(workspace_id,user_id,fingerprint,scopes,expires) values($1,$2,sha256(convert_to($3,'UTF8')),array['prospects','claim','observe','activity'],now()+interval '1 hour')",
+  [workspace,user,'browser-test-only-agent-'.padEnd(32,'0')+n],
+)
 const store:UserStore = {
-  prospect:(op,p)=>query(async tx=>(await tx.query<{result:unknown}>("select koi_prospect($1,$2) result",[op,JSON.stringify(p)])).rows[0]!.result),
+  agent:(key,tool,args)=>query(async tx=>(await tx.query<{data:unknown}>('select koi_agent_command($1,$2,$3) data',[key,tool,JSON.stringify(args)])).rows[0]!.data),
+  prospect:(op,p)=>query(async tx=>(await tx.query<{result:unknown}>("select koi_radar_v2($1,$2) result",[op,JSON.stringify(p)])).rows[0]!.result),
   inbox:(action,data)=>query(async tx=>{
     try{
       const {name,args}=inboxRpc(action,data)
@@ -155,11 +161,11 @@ const store:UserStore = {
     report:id => query(async tx => { await draft(tx,id); return (await tx.query('select source_row,selected,outcome,prepared from koi_import_rows where import_id=$1 order by source_row',[id])).rows }),
   },
 }
-const server = createApp({
+const server = createApp({radarEnabled:true,
   generateGift:spec=>discover(spec,{hosts:['academia.example.test'],read:async url=>Buffer.from(url.pathname==='/'?'<a href="/ventas">Curso de ventas</a>':
    '<title>Taller de ventas</title><p>6 horas de duración.</p>'+Array.from({length:9},(_,i)=>'<p>La clase '+(i+1)+' del taller de ventas incluye práctica con ejemplos de consultas.</p>').join(''))}),
   whatsapp:{workspaceId:workspace,list:async()=>({instances:[],canManage:false}),create:async()=>{throw new ApiError(403,"Solo lectura")},action:async()=>{throw new ApiError(403,"Solo lectura")}},
-  demo:async ticket=>(await db.query<{result:unknown}>("select koi_prospect_demo($1) result",[ticket])).rows[0]!.result,
+  demo:async ticket=>(await db.query<{result:unknown}>("select koi_demo_v2($1) result",[ticket])).rows[0]!.result,
   sensitive:{
     keys:{active:1,keys:new Map([[1,randomBytes(32)]])},
     revalidate:async (_,password)=>password==='fixture-proof',

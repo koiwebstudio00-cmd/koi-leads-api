@@ -74,7 +74,13 @@ test('OpenAI simulado valida atribución, precio, errores y privacidad', async (
   const result = await coach(rows, undefined, randomUUID(), fake)
   assert.ok(result.actual! > 0 && result.actual! < 0.06)
   assert.equal(calls, 1)
-  guide.knowledge[0]!.evidence = 'sin fuente válida'
+  guide.knowledge[0]!.evidence = '"incluye ejercicios"'
+  const quoted = await coach(rows, undefined, randomUUID(), fake)
+  assert.equal(
+    quoted.artifact.guide?.knowledge[0]?.evidence,
+    'incluye ejercicios',
+  )
+  guide.knowledge[0]!.evidence = '"sin fuente válida"'
   await assert.rejects(coach(rows, undefined, randomUUID(), fake), /citation/)
   await assert.rejects(
     coach(
@@ -87,7 +93,7 @@ test('OpenAI simulado valida atribución, precio, errores y privacidad', async (
   )
   assert.equal(redact('test@example.test'), '[correo]')
   assert.equal((await coach(rows, undefined, undefined, fake)).actual, 0)
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
 })
 
 test('Valida los documentos antes del audio y limita la transcripción a datos autorizados', async () => {
@@ -167,4 +173,60 @@ test('Valida los documentos antes del audio y limita la transcripción a datos a
   assert.equal(calls, 0)
   await assert.rejects(coach(rows, audio, randomUUID(), fake), /provider_429/)
   assert.equal(calls, 2)
+})
+
+test('Cuenta solo los segundos informados y valida las citas sin repetir llamadas', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const audio =
+    'data:audio/mpeg;base64,' +
+    execFileSync('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'anullsrc',
+      '-t',
+      '2',
+      '-f',
+      'mp3',
+      'pipe:1',
+    ]).toString('base64')
+  const lines = Array.from(
+    { length: 9 },
+    (_, i) => 'Doc ' + i + ' | Ejemplo de taller para el equipo',
+  )
+  const result = await coach(lines, audio, randomUUID(), async (url) => {
+    if (String(url).endsWith('/transcriptions'))
+      return Response.json({
+        text: 'Ejemplo de taller de ventas',
+        usage: { type: 'duration', seconds: 4 },
+      })
+    const guide = {
+      prompt: 'prueba',
+      tone: 'claro',
+      method: 'práctica',
+      cta: '',
+      boundaries: 'sin envíos',
+      knowledge: Array.from({ length: 10 }, (_, n) => ({
+        source: n + 1,
+        topic: 'Clase',
+        question: '¿Tema?',
+        answer: 'Taller',
+        evidence: '“Ejemplo de taller”',
+      })),
+    }
+    return Response.json({
+      status: 'completed',
+      usage: { input_tokens: 478, output_tokens: 853 },
+      output: [
+        {
+          type: 'message',
+          content: [{ type: 'output_text', text: JSON.stringify(guide) }],
+        },
+      ],
+    })
+  })
+  assert.equal((result.usage as { audio_seconds: number }).audio_seconds, 4)
+  assert.ok(result.actual && Math.abs(result.actual - 0.004497) < 1e-9)
 })

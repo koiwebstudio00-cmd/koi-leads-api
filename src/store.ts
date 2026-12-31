@@ -75,7 +75,8 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
         return data
       },
       async prospect(op,p) {
-        const {data,error}=await client.rpc("koi_prospect",{op,p})
+        const {data,error}=await client.rpc("koi_radar_v2",{op,p})
+        if(error?.code==="PGRST202" || error?.code==="42883") throw new ApiError(503,"Radar deshabilitado. Falta actualizar el esquema de la base.")
         if(op==="generate" && error?.code==="PT422") throw new ApiError(422,"Falta la web oficial en la ficha importada.")
         if(op==="withdraw" && error?.code==="PT409") throw new ApiError(409,"No se puede retirar el lote. Revisá si contiene cambios, reservas, bajas o coincidencias.")
         if(error?.code==="PT409") throw new ApiError(409,"La ficha cambió. Actualizá y revisá la selección.")

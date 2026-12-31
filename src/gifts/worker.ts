@@ -1,11 +1,15 @@
+import { writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import { Pool } from 'pg'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { machineConnectionOptions } from '../campaigns/machine-store.ts'
 import { schedule } from './runner.ts'
 import { modelReady } from './coach.ts'
 
+if (process.env.KOI_RADAR_ENABLED !== 'true') throw Error('Radar deshabilitado')
 const connection = process.env.KOI_WORKER_DATABASE_URL
 if (!connection) throw Error('Falta configurar la conexión del worker')
+execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 5000 })
 const pool = new Pool(
   machineConnectionOptions(connection, process.env.KOI_DATABASE_CA_FILE),
 )
@@ -17,7 +21,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
   })
 async function command(op: string, p: object) {
   const query = await pool.query(
-    'select koi_private.prospect_worker($1,$2) result',
+    'select koi_private.radar_worker_v2($1,$2) result',
     [op, JSON.stringify(p)],
   )
   return query.rows[0].result
@@ -25,6 +29,7 @@ async function command(op: string, p: object) {
 while (active) {
   try {
     const job = await command('next', { paid: modelReady() })
+    await writeFile('/tmp/koi-gift-worker-heartbeat', String(Date.now()))
     if (job) await schedule(command, job.id, job.revision)
     else await sleep(3500)
   } catch {

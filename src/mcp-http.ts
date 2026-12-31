@@ -29,12 +29,31 @@ export function configureRemote(
     .refine((v) => new URL(v).origin === v)
     .parse(env.KOI_MCP_ORIGIN)
   const clients = z.array(client).parse(JSON.parse(env.KOI_MCP_CLIENTS || '[]'))
+  async function current(credential: unknown, kind: string) {
+    if (
+      typeof credential !== 'string' ||
+      (await call('koi_mcp_current', {
+        credential,
+        kind,
+        allowed: clients,
+      })) !== true
+    )
+      throw Error('mcp_denied')
+  }
   return {
     origin,
     clients,
-    exchange: (p) => call('koi_mcp_exchange', { p }),
-    invoke: (bearer, audience, tool_name, args) =>
-      call('koi_mcp_remote', { bearer, audience, tool_name, args }),
+    exchange: async (p) => {
+      const grant = p as Record<string, unknown>
+      if (grant.grant_type === 'refresh_token')
+        await current(grant.refresh_token, 'refresh')
+      else await current(grant.code, 'code')
+      return call('koi_mcp_exchange', { p })
+    },
+    invoke: async (bearer, audience, tool_name, args) => {
+      if (tool_name === 'scopes') await current(bearer, 'access')
+      return call('koi_mcp_remote', { bearer, audience, tool_name, args })
+    },
   } satisfies Remote
 }
 const auth = z.object({
@@ -83,17 +102,15 @@ export async function consent(store: UserStore, config: Remote, body: unknown) {
     }
   if (!input.scopes?.length || input.scopes.some((k) => !scopes.includes(k)))
     throw new ApiError(403, 'Permisos inválidos.')
-  const { code } = z
-    .object({ code: z.string() })
-    .parse(
-      await store.consent('grant', {
-        client: q.client_id,
-        redirect: q.redirect_uri,
-        resource: q.resource,
-        challenge: q.code_challenge,
-        scopes: input.scopes,
-      }),
-    )
+  const { code } = z.object({ code: z.string() }).parse(
+    await store.consent('grant', {
+      client: q.client_id,
+      redirect: q.redirect_uri,
+      resource: q.resource,
+      challenge: q.code_challenge,
+      scopes: input.scopes,
+    }),
+  )
   const redirect = new URL(q.redirect_uri)
   redirect.searchParams.set('state', q.state)
   redirect.searchParams.set('code', code)

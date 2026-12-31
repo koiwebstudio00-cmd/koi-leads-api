@@ -85,3 +85,20 @@ test('Falla sin inventar información ni elegir otra propiedad o fotos sin códi
     ),
   )
 })
+
+test('Production refuses managed proxy mode without disabling address pinning', async () => {
+  const { sourceReader } = await import('../src/gifts/sources.ts')
+  const env = process.env
+  try {
+    process.env = {
+      ...env,
+      NODE_ENV: 'production',
+      KOI_GIFT_MANAGED_PROXY: 'true',
+      KOI_GIFT_SNAPSHOT_DIR: '',
+    }
+    const read = sourceReader(hosts, AbortSignal.timeout(1000))
+    await assert.rejects(read(new URL(spec.inputs[0]!), 'html'), /source_host/)
+  } finally {
+    process.env = env
+  }
+})

@@ -48,6 +48,9 @@ export function sourceReader(hosts: string[], signal: AbortSignal): Reader {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)])
     // Managed egress must independently restrict destinations and block private IPs.
     const proxy = process.env.KOI_GIFT_MANAGED_PROXY === 'true'
+    // Production must resolve and pin an external IP locally, even when HTTP proxy variables exist.
+    if (proxy && process.env.NODE_ENV === 'production')
+      throw Error('source_host')
     const address = proxy
       ? undefined
       : (await lookup(url.hostname, { family: 4 })).address
@@ -71,7 +74,13 @@ export function sourceReader(hosts: string[], signal: AbortSignal): Reader {
                 lookup: (_host, _opts, cb) => cb(null, address, 4),
               }
             : {
-                agent: new Agent({ proxyEnv: process.env, keepAlive: false }),
+                agent: new Agent({
+                  proxyEnv: {
+                    HTTPS_PROXY:
+                      process.env.HTTPS_PROXY || process.env.https_proxy,
+                  },
+                  keepAlive: false,
+                }),
               }),
         },
         (res) => {

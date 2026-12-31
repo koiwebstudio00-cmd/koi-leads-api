@@ -44,7 +44,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number) {
   return Buffer.concat(chunks)
 }
 
-export function createApp(options: { generateGift?:typeof import('./gifts/discover.ts').discover; remote?:Remote; demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
+export function createApp(options: { radarEnabled?:boolean; generateGift?:typeof import('./gifts/discover.ts').discover; remote?:Remote; demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
   let uploads = 0
   let activeInboxPosts = 0
   const server = createServer(async (request, response) => {
@@ -65,8 +65,11 @@ export function createApp(options: { generateGift?:typeof import('./gifts/discov
       }
       const url = new URL(request.url ?? '/', 'http://localhost')
       const path = url.pathname
+      if(options.radarEnabled!==true && ['/api/prospect','/api/public/demo','/api/mcp','/api/mcp/consent','/oauth/token','/oauth/authorize'].includes(path)){
+        throw new ApiError(503,'Radar deshabilitado. Revisá la activación y la versión del esquema.')
+      }
       if(options.remote&&await remoteRoute(request,response,url,options.origin,options.remote,()=>readBytes(request,16384),send))return
-      if (path === '/health' && request.method === 'GET') { send(200, { status: 'ok', service: 'koi-api', capabilities: ['imports', 'campaigns-v1', 'whatsapp-instances-v1'] }); return }
+      if (path === '/health' && request.method === 'GET') { send(200, { status: 'ok', service: 'koi-api', capabilities: ['imports', 'campaigns-v1', 'whatsapp-instances-v1',...(options.radarEnabled===true?['radar-v2']:[])] }); return }
       if (path === '/api/webhooks/evolution' && request.method === 'POST') {
         if (!options.webhook) throw new ApiError(503, 'Webhook no configurado.')
         send(200, await options.webhook(request.headers['x-koi-webhook-secret'], () => readBody(request, 262144))); return

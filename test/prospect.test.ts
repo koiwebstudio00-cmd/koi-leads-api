@@ -67,6 +67,9 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     (await upload([{ ...rows[10], personal: false }])).rows[0].kind,
     'conflict',
   )
+  assert.equal((await call('metrics')).contacted, 0)
+  assert.equal((await call('metrics')).revenue, null)
+  assert.deepEqual(await call('meetings'), [])
   const items = (await call('list')).items
   assert.equal(items.length, 11)
   assert.ok(items.every((v: any) => v.profile.name && !v.lead))
@@ -123,7 +126,36 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     const start = performance.now()
     await doOp('queue', job)
     await assert.rejects(doOp('queue', job))
-    await doOp('start')
+    if (!times.length) {
+      await assert.rejects(
+        db.query("select koi_private.prospect_worker('next','{}')"),
+        { code: '42501' },
+      )
+      await db.query(
+        'insert into koi_private.senders(workspace_id,instance) values($1,$2)',
+        [workspace, 'test-only'],
+      )
+      await db.query(
+        "insert into koi_private.machine_bindings values(session_user,$1,'worker')",
+        [workspace],
+      )
+      const worker = async (op: string, p: object) =>
+        db.transaction(async (tx) => {
+          await tx.exec('set local role koi_campaign_worker')
+          return (
+            await tx.query<{ result: any }>(
+              'select koi_private.prospect_worker($1,$2) result',
+              [op, JSON.stringify(p)],
+            )
+          ).rows[0]!.result
+        })
+      assert.deepEqual(await worker('next', {}), { id, revision })
+      const claim = await worker('start', { id, revision })
+      await assert.rejects(call('start', { id, revision }), { code: 'PT409' })
+      revision = claim.revision
+      lease = claim.lease
+      assert.equal(await worker('next', {}), null)
+    } else await doOp('start')
     const artifact = { recipe: 'tour', video: 'data:video/mp4;base64,AAAA' }
     await doOp('finish', { artifact, actual: 0 })
     times.push(performance.now() - start)

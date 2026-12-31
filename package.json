@@ -16,6 +16,7 @@
     "test:postgres": "node --test test/postgres.integration.ts",
     "worker:campaigns": "node --env-file-if-exists=.env src/worker.ts",
     "worker:chat": "node --env-file-if-exists=.env src/chat-worker.ts",
+    "worker:gifts": "node --env-file-if-exists=.env src/gifts/worker.ts",
     "worker:inbox-ingest": "node --env-file-if-exists=.env.inbox-worker src/inbox/ingest-worker.ts",
     "setup:inbox": "node scripts/provision-inbox.ts"
   },

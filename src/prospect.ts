@@ -1,3 +1,4 @@
+import { reconcileBackup } from './prospect-backup.ts'
 import { schedule, validateJob } from './gifts/runner.ts'
 import { modelReady } from './gifts/coach.ts'
 import Papa from 'papaparse'
@@ -59,6 +60,9 @@ export async function prospect(command: ProspectCommand, body: unknown) {
       op: z.enum([
         'list',
         'summary',
+        'metrics',
+        'meetings',
+        'meeting',
         'verify',
         'preview',
         'commit',
@@ -81,6 +85,10 @@ export async function prospect(command: ProspectCommand, body: unknown) {
     .catchall(z.unknown())
     .parse(body)
   if (op === 'preview' || op === 'commit') {
+    if (p.backup) {
+      p.rows = reconcileBackup(p.backup)
+      delete p.backup
+    }
     if (typeof p.csv === 'string') p.rows = intake(p.csv)
     delete p.csv
     z.array(z.record(z.string(), z.unknown())).min(1).max(2000).parse(p.rows)

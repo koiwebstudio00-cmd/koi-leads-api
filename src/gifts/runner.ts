@@ -90,4 +90,5 @@ export function schedule(
     })
     .catch(() => console.warn('gift_job_interrupted'))
     .finally(() => scheduled.delete(id))
+  return serial
 }

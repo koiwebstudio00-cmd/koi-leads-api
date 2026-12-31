@@ -1,3 +1,4 @@
+import { discover } from './discover.ts'
 import { z } from 'zod'
 import type { ProspectCommand } from '../prospect.ts'
 import { renderReel, reelSpec } from './reel.ts'
@@ -32,6 +33,7 @@ export function schedule(
   command: ProspectCommand,
   id: string,
   revision: number,
+  generate = discover,
 ) {
   if (scheduled.has(id) || scheduled.size >= 30) return
   scheduled.add(id)
@@ -47,37 +49,53 @@ export function schedule(
       if (!claimed.lease) return
       let result: object
       try {
-        const spec = validateJob(
-          z.record(z.string(), z.unknown()).parse(claimed.spec),
-        )
-        if (spec.recipe === 'tour') {
-          const video = await renderReel(spec.inputs, spec.settings || {})
-          result = {
-            artifact: {
-              recipe: 'tour',
-              video: 'data:video/mp4;base64,' + video.toString('base64'),
-            },
-            actual: 0,
-          }
-        } else
-          result = await coach(
-            spec.inputs,
-            spec.audio,
-            spec.paid ? process.env.OPENAI_API_KEY : undefined,
+        if (
+          claimed.spec &&
+          typeof claimed.spec === 'object' &&
+          'discovery' in claimed.spec
+        ) {
+          result = await generate(claimed.spec)
+        } else {
+          const spec = validateJob(
+            z.record(z.string(), z.unknown()).parse(claimed.spec),
           )
+          if (spec.recipe === 'tour') {
+            const video = await renderReel(spec.inputs, spec.settings || {})
+            result = {
+              artifact: {
+                recipe: 'tour',
+                video: 'data:video/mp4;base64,' + video.toString('base64'),
+              },
+              actual: 0,
+            }
+          } else
+            result = await coach(
+              spec.inputs,
+              spec.audio,
+              spec.paid ? process.env.OPENAI_API_KEY : undefined,
+            )
+        }
       } catch (error) {
         const problem = error instanceof Error ? error.message : ''
         result = {
           error:
-            problem === 'citation'
-              ? 'Las citas no coinciden con el material. Revisá las fuentes.'
-              : problem === 'ten_sources' || problem === 'source'
-                ? 'Usá diez referencias diferentes con texto autorizado.'
-                : problem === 'duration'
-                  ? 'El audio debe durar de 1 a 180 segundos.'
-                  : problem === 'input_limit'
-                    ? 'Acortá las transcripciones a 30 KB en total.'
-                    : 'No se pudo terminar. Revisá archivos y estado del proveedor antes de reintentar.',
+            problem === 'source_host'
+              ? 'La web o su galería no está habilitada en la fábrica. Revisá el dominio autorizado.'
+              : problem === 'source_code'
+                ? 'Falta un código de propiedad inequívoco en la observación o la ficha oficial.'
+                : problem === 'source_photos'
+                  ? 'No encontramos tres fotos distintas vinculadas al código. Revisá la galería o usá la carga manual.'
+                  : problem === 'source_facts'
+                    ? 'Falta contenido suficiente en esta página. Revisá la web o usá fuentes manuales.'
+                    : problem === 'citation'
+                      ? 'Las citas no coinciden con el material. Revisá las fuentes.'
+                      : problem === 'ten_sources' || problem === 'source'
+                        ? 'Usá diez referencias diferentes con texto autorizado.'
+                        : problem === 'duration'
+                          ? 'El audio debe durar de 1 a 180 segundos.'
+                          : problem === 'input_limit'
+                            ? 'Acortá las transcripciones a 30 KB en total.'
+                            : 'No se pudo terminar. Revisá archivos y estado del proveedor antes de reintentar.',
         }
       }
       // A failed write may already be committed. Never repeat a paid request on ambiguous completion.

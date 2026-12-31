@@ -55,7 +55,11 @@ export function intake(csv: string) {
     source_id: row.source_id || row.id || '',
   }))
 }
-export async function prospect(command: ProspectCommand, body: unknown) {
+export async function prospect(
+  command: ProspectCommand,
+  body: unknown,
+  generator?: typeof import('./gifts/discover.ts').discover,
+) {
   const { op, ...p } = z
     .object({
       op: z.enum([
@@ -77,6 +81,7 @@ export async function prospect(command: ProspectCommand, body: unknown) {
         'interest',
         'block',
         'queue',
+        'generate',
         'music',
         'start',
 
@@ -98,9 +103,29 @@ export async function prospect(command: ProspectCommand, body: unknown) {
     z.array(z.record(z.string(), z.unknown())).min(1).max(2000).parse(p.rows)
   }
   if (op === 'music') return command(op, await prepareMusic(p))
+  if (op === 'generate') {
+    if (!generator && !process.env.KOI_GIFT_HOSTS?.trim())
+      throw new ApiError(
+        409,
+        'La búsqueda automática necesita habilitar los dominios de origen en el servidor.',
+      )
+    const request = z
+      .strictObject({ id: z.uuid(), revision: z.number().int().positive() })
+      .parse(p)
+    const job = z
+      .object({ revision: z.number() })
+      .parse(await command('generate', request))
+    schedule(command, request.id, job.revision, generator)
+    return job
+  }
   if (op === 'queue') Object.assign(p, validateJob(p))
   if (op === 'start') {
-    schedule(command, z.uuid().parse(p.id), z.number().parse(p.revision))
+    schedule(
+      command,
+      z.uuid().parse(p.id),
+      z.number().parse(p.revision),
+      generator,
+    )
     return { pending: true }
   }
   const result = await command(op, p)
@@ -131,7 +156,7 @@ export async function prospect(command: ProspectCommand, body: unknown) {
         (item.flow.job === 'processing' &&
           Date.parse(item.flow.started || '') < Date.now() - 180000)
       )
-        schedule(command, item.id, item.revision)
+        schedule(command, item.id, item.revision, generator)
     return { ...(result as object), openai: modelReady() }
   }
   return result

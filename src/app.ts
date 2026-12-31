@@ -44,7 +44,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number) {
   return Buffer.concat(chunks)
 }
 
-export function createApp(options: { remote?:Remote; demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
+export function createApp(options: { generateGift?:typeof import('./gifts/discover.ts').discover; remote?:Remote; demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
   let uploads = 0
   let activeInboxPosts = 0
   const server = createServer(async (request, response) => {
@@ -97,7 +97,7 @@ export function createApp(options: { remote?:Remote; demo?: (ticket:string)=>Pro
         const payload=await readBody(request,12000000)
         if(payload && typeof payload==="object" && "op" in payload && payload.op==="music" && store.membership.role!=="admin")
           throw new ApiError(403,"Solo un administrador puede cambiar la pista del equipo.")
-        send(200,await prospect(store.prospect,payload));return
+        send(200,await prospect(store.prospect,payload, options.generateGift));return
       }
       if (path === '/api/push/config' && request.method === 'GET') {
         send(200,{publicKey:options.push?.publicKey ?? null});return

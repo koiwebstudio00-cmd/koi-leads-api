@@ -1,3 +1,4 @@
+import {discover} from '../src/gifts/discover.ts'
 // Servidor exclusivo de pruebas: API/parser reales, PostgreSQL embebido y Auth sintética.
 // Nunca se importa desde src/index.ts ni lee credenciales del entorno.
 import { randomBytes } from 'node:crypto'
@@ -155,6 +156,8 @@ const store:UserStore = {
   },
 }
 const server = createApp({
+  generateGift:spec=>discover(spec,{hosts:['academia.example.test'],read:async url=>Buffer.from(url.pathname==='/'?'<a href="/ventas">Curso de ventas</a>':
+   '<title>Taller de ventas</title><p>6 horas de duración.</p>'+Array.from({length:9},(_,i)=>'<p>La clase '+(i+1)+' del taller de ventas incluye práctica con ejemplos de consultas.</p>').join(''))}),
   whatsapp:{workspaceId:workspace,list:async()=>({instances:[],canManage:false}),create:async()=>{throw new ApiError(403,"Solo lectura")},action:async()=>{throw new ApiError(403,"Solo lectura")}},
   demo:async ticket=>(await db.query<{result:unknown}>("select koi_prospect_demo($1) result",[ticket])).rows[0]!.result,
   sensitive:{

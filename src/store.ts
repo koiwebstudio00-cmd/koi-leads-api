@@ -18,6 +18,7 @@ export type LeadList = { id: string; name: string; description: string; created_
 export type ListInput = { name: string; description: string }
 export type ListPage = { lists: LeadList[]; total: number }
 export type UserStore = {
+  agent?: import("./mcp.ts").AgentCommand
   prospect?: import("./prospect.ts").ProspectCommand
   inbox?: InboxQuery
   chat?: ChatCommand
@@ -66,6 +67,11 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
     const record = z.object({ workspace_id: z.uuid(), role: z.enum(['admin', 'operator']), koi_workspaces: z.object({ name: z.string() }) }).parse(data[0])
     const membership: Membership = { workspace_id: record.workspace_id, role: record.role, workspace_name: record.koi_workspaces.name }
     return {
+      async agent(capability,tool_name,args){
+        const {data,error}=await client.rpc("koi_agent_command",{capability,tool_name,args})
+        databaseError(error)
+        return data
+      },
       async prospect(op,p) {
         const {data,error}=await client.rpc("koi_prospect",{op,p})
         if(error?.code==="PT409") throw new ApiError(409,"La ficha cambió. Actualizá y revisá la selección.")

@@ -1,3 +1,4 @@
+import {mcp} from "./mcp.ts"
 import { prospect } from "./prospect.ts"
 import type { PushService } from './push.ts'
 import {portalQuery,sensitiveRoute,type SensitiveServices} from './sensitive.ts'
@@ -83,6 +84,12 @@ export function createApp(options: { demo?: (ticket:string)=>Promise<unknown>; p
       const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '')?.[1]
       if (!token) throw new ApiError(401, 'Ingresá para continuar.')
       const store = await options.authorize(token)
+      if(path==="/api/mcp" && store.agent){
+        if(request.method!=="POST")throw new ApiError(405,"Usá POST.")
+        const result=await mcp(store.agent,request.headers["x-koi-agent"],await readBody(request))
+        if(!result){response.writeHead(202);response.end();return}
+        send(200,result);return
+      }
       if(path==="/api/prospect" && request.method==="POST" && store.prospect){
         send(200,await prospect(store.prospect,await readBody(request,6000000)));return
       }

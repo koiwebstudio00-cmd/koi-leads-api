@@ -1,3 +1,5 @@
+import { mcp } from '../src/mcp.ts'
+import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
@@ -133,5 +135,90 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     (await call('list')).items.find(
       (v: any) => v.profile.email === 'demo0@example.test',
     ).blocked,
+  )
+  await t.test(
+    'MCP respeta workspace, reserva, herramientas y replay',
+    async () => {
+      const first = randomUUID(),
+        second = randomUUID(),
+        outsider = randomUUID(),
+        other = randomUUID()
+      await db.exec(
+        `insert into auth.users(id) values('${outsider}');insert into koi_workspaces(id,name) values('${other}','Otro');insert into koi_workspace_members values('${other}','${outsider}','operator',now())`,
+      )
+      for (const secret of [first, second]) {
+        await db.query(
+          "insert into koi_private.prospect_agents(workspace_id,user_id,fingerprint,scopes,expires) values($1,$2,sha256(convert_to($3,'UTF8')),array['prospects','claim','propose','observe','activity','followups','leads','gift'],now()+interval '1 hour')",
+          [workspace, user, secret],
+        )
+      }
+      const command = async (
+        cap: string,
+        tool: string,
+        args: object,
+        actor = user,
+      ) =>
+        db.transaction(async (tx) => {
+          await tx.exec('set local role authenticated')
+          await tx.query("select set_config('request.jwt.claim.sub',$1,true)", [
+            actor,
+          ])
+          return (
+            await tx.query<{ data: any }>(
+              'select koi_agent_command($1,$2,$3) data',
+              [cap, tool, JSON.stringify(args)],
+            )
+          ).rows[0]!.data
+        })
+      await assert.rejects(command(first, 'prospects', {}, outsider), {
+        code: '42501',
+      })
+      assert.deepEqual((await call('list', {}, outsider)).items, [])
+      await assert.rejects(command(first, 'draft', {}), { code: '42501' })
+      const req = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+      const response = await mcp(command, first, req)
+      assert.ok(JSON.stringify(response).includes('prospects'))
+      assert.ok(!JSON.stringify(response).includes('"name":"draft"'))
+      const args = {
+        name: 'Test',
+        email: 'test@example.test',
+        source: 'fixture',
+        request_id: randomUUID(),
+      }
+      assert.equal((await command(first, 'propose', args)).rows[0].kind, 'new')
+      const [item] = await command(first, 'prospects', { query: 'Test' })
+      const claim = {
+        id: item.id,
+        revision: item.revision,
+        request_id: randomUUID(),
+      }
+      const held = await command(first, 'claim', claim)
+      assert.deepEqual(await command(first, 'claim', claim), held)
+      await assert.rejects(
+        command(second, 'claim', { ...claim, revision: held.revision }),
+        { code: 'PT409' },
+      )
+      const edit = {
+        id: item.id,
+        revision: held.revision,
+        request_id: randomUUID(),
+        observation: 'Taller',
+        evidence: 'web de prueba',
+      }
+      await command(first, 'observe', edit)
+      await assert.rejects(
+        command(first, 'observe', { ...edit, observation: 'Otro' }),
+        { code: 'PT409' },
+      )
+      assert.equal(
+        (await command(first, 'activity', { id: item.id })).length,
+        2,
+      )
+      assert.equal((await command(first, 'leads', {})).length, 10)
+      assert.deepEqual(await command(first, 'followups', {}), [])
+      assert.equal((await command(first, 'gift', { id: item.id })).job, null)
+      await db.exec('update koi_private.prospect_agents set revoked=true')
+      await assert.rejects(command(first, 'scopes', {}), { code: '42501' })
+    },
   )
 })

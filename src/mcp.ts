@@ -1,3 +1,4 @@
+import { jobTools } from './agent-jobs.ts'
 import { z } from 'zod'
 import { ApiError } from './store.ts'
 export type AgentCommand = (
@@ -32,6 +33,7 @@ const summary = {
   id: id.optional(),
 }
 const tools = {
+  ...(process.env.KOI_AGENT_JOBS_ENABLED === 'true' ? jobTools : {}),
   inbox: [
     'Conversaciones entrantes por fecha. pending para pendientes, detail para nombres y enlaces',
     { ...summary, platform: z.enum(['whatsapp', 'instagram']).optional() },

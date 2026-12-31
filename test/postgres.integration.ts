@@ -376,3 +376,28 @@ test('Radar serializa reservas de agentes en dos conexiones PostgreSQL independi
   for(const c of clients){await c.query('rollback');c.release()}
  }
 })
+
+test('agent jobs skip locked rows across two authenticated connections and deduplicate concurrent requests',async()=>{
+ const keys=[randomUUID(),randomUUID()]
+ await db.query('insert into koi_private.agent_job_enabled values($1)',[workspace])
+ for(const key of keys)await db.query(`insert into koi_private.prospect_agents(workspace_id,user_id,fingerprint,scopes,expires)
+  values($1,$2,sha256(convert_to($3,'UTF8')),array['jobs.enqueue','jobs.claim'],now()+interval '1 hour')`,[workspace,user,key])
+ const connections=await Promise.all([db.connect(),db.connect()])
+ const call=async(i:number,op:string,args:object)=>(await connections[i]!.query('select koi_agent_command($1,$2,$3) as job',[keys[i],op,args])).rows[0].job
+ try{
+  for(const c of connections){
+   await c.query("select set_config('request.jwt.claim.sub',$1,false)",[user])
+   await c.query("set role authenticated; set statement_timeout='3s'")
+  }
+  const enqueue=(i:number,niche:string)=>call(i,'jobs.enqueue',{request_id:randomUUID(),payload:{
+   kind:'research_prospects',niche,country:'AR',count:1,allowed_sources:['radar'],budget:0,send:false}})
+  const pair=await Promise.all([enqueue(0,'uno'),enqueue(1,'uno')])
+  assert.equal(pair[0].id,pair[1].id)
+  const second=await enqueue(1,'dos')
+  await connections[0]!.query('begin')
+  assert.equal((await call(0,'jobs.claim',{request_id:randomUUID()})).id,pair[0].id)
+  assert.equal((await call(1,'jobs.claim',{request_id:randomUUID()})).id,second.id)
+  await connections[0]!.query('commit')
+  assert.equal(await call(1,'jobs.claim',{request_id:randomUUID()}),null)
+ }finally{for(const c of connections){await c.query('rollback; reset role; reset statement_timeout');c.release(true)}}
+})

@@ -237,7 +237,7 @@ test('Radar v2 reconciles recorded filenames, rolls back a failed file and repla
   assert.ok(!(await recorded(db)).includes(target))
   assert.equal(await ready(),false)
   const fixed=await migrate(client,files)
-  assert.deepEqual(fixed.applied,[target],fixed.message)
+  assert.deepEqual(fixed.applied,[target,'20261216220000_agent_jobs.sql'],fixed.message)
   assert.equal(await ready(),true)
   assert.deepEqual((await migrate(client,files)).applied,[])
   await db.exec('set role authenticated')
@@ -270,7 +270,7 @@ test('Fresh pilot after the tasks baseline without a runner ledger, then restore
   try{
     const release=await migrate(clientFor(db),files,options)
     assert.equal(release.outcome,'applied',release.message)
-    assert.equal(release.applied.length,9)
+    assert.equal(release.applied.length,10)
     assert.ok(release.applied.every(n=>n.startsWith('20261216')))
     assert.ok(release.baselined.includes(PENDING))
     assert.deepEqual((await migrate(clientFor(db),files,options)).applied,[])

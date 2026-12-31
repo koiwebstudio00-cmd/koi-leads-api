@@ -405,6 +405,14 @@ test('agent jobs skip locked rows across two authenticated connections and dedup
       country:'AR',offer:'A',source_url:'https://fixture.example/',channels:{website:i?'www.fixture.example':'https://FIXTURE.example/'}}})))
   assert.deepEqual(findings.map(f=>f.outcome).sort(),['new','skipped'])
   assert.equal((await db.query("select count(*) as n from koi_private.prospect_candidates where profile->>'website'='https://fixture.example'")).rows[0].n,'1')
+  const partial=findings[0].outcome==='new'?pair[0].id:second.id
+  await db.query("update koi_private.agent_jobs set deadline=now()-interval '1 hour', ready_at=now()-interval '5 minutes' where id=$1",[partial])
+  const progress=(await db.query('select koi_private.job_info(j,null) info from koi_private.agent_jobs j where id=$1',[partial])).rows[0].info
+  assert.equal(progress.status,'needs_human_review')
+  assert.equal(progress.recovery,'partial_research')
+  assert.equal(progress.retry_at,null)
+  assert.equal(await call(0,'jobs.claim',{request_id:randomUUID(),id:partial}),null)
+  assert.equal(await call(1,'jobs.claim',{request_id:randomUUID(),id:partial}),null)
   assert.equal(await call(1,'jobs.claim',{request_id:randomUUID()}),null)
   await db.query('update koi_private.agent_job_enabled set daily_limit=3 where workspace_id=$1',[workspace])
   const admissions=await Promise.allSettled([enqueue(0,'tres'),enqueue(1,'cuatro')])

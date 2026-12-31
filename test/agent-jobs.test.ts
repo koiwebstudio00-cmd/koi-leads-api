@@ -925,6 +925,97 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
     },
   )
   await t.test(
+    'Partial findings stay with the original epoch after expiry, release or failure',
+    async () => {
+      for (const mode of ['expiry', 'release', 'fail']) {
+        const niche = 'partial-' + mode
+        for (const agent of [key, other])
+          await assign(agent, payload.kind, niche)
+        const job = await run('enqueue', {
+          payload: { ...payload, niche, count: 1 },
+        })
+        const claim = await run('claim', { id: job.id })
+        const lease = { id: job.id, epoch: claim.epoch }
+        const website = 'https://' + niche + '.example'
+        const request = {
+          job_id: job.id,
+          epoch: claim.epoch,
+          request_id: randomUUID(),
+          business: {
+            company: niche,
+            category: niche,
+            country: 'AR',
+            offer: 'A',
+            source_url: website,
+            channels: { website },
+          },
+        }
+        const finding = await command(key, 'propose', request)
+        assert.equal(finding.outcome, 'new')
+        const renewed = await run('renew', lease)
+        assert.equal(renewed.status, 'leased')
+        assert.equal(renewed.retry_at, null)
+        const before = await rpc('select koi_agent_job_summary() r', [])
+        if (mode === 'expiry') {
+          await db.query(
+            "update koi_private.agent_jobs set deadline=now()-interval '1 hour',ready_at=now()-interval '30 minutes' where id=$1",
+            [job.id],
+          )
+        } else {
+          const released = await run(
+            mode,
+            mode === 'fail' ? { ...lease, reason: 'timeout' } : lease,
+          )
+          assert.equal(released.status, 'needs_human_review')
+        }
+        const list = await command(other, 'jobs.list', {
+          status: 'needs_human_review',
+        })
+        const review = list.find((row: { id: string }) => row.id === job.id)
+        assert.equal(review.recovery, 'partial_research')
+        assert.equal(review.epoch, 1)
+        assert.equal(review.retry_at, null)
+        assert.equal(await run('claim', { id: job.id }, other), null)
+        assert.equal(await run('claim', { id: job.id }), null)
+        await assert.rejects(command(key, 'propose', request), conflict)
+        await assert.rejects(
+          run('complete', {
+            ...lease,
+            refs: [
+              {
+                prospect_id: finding.prospect_id,
+                revision: finding.revision,
+                evidence: 'source',
+              },
+            ],
+          }),
+          conflict,
+        )
+        const after = await rpc('select koi_agent_job_summary() r', [])
+        assert.equal(after.review, before.review + 1)
+        assert.equal(after.new, before.new)
+        assert.equal(after.completed, before.completed)
+        assert.deepEqual(
+          (
+            await db.query(
+              'select epoch, candidate from koi_private.agent_findings where job_id=$1',
+              [job.id],
+            )
+          ).rows,
+          [{ epoch: 1, candidate: finding.prospect_id }],
+        )
+        await db.query('select koi_private.cancel_agent_job($1,$2)', [
+          workspace,
+          job.id,
+        ])
+        assert.equal(
+          (await command(key, 'jobs.list', { status: 'cancelled' }))[0].id,
+          job.id,
+        )
+      }
+    },
+  )
+  await t.test(
     'OAuth consent, limited remote scopes and revocation',
     async () => {
       const verifier = 'x'.repeat(48),

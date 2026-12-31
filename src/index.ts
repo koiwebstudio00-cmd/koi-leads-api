@@ -1,3 +1,5 @@
+import {configureRemote} from "./mcp-http.ts"
+import {createClient} from "@supabase/supabase-js"
 import {createPushService} from './push.ts'
 import {sensitiveServices} from './sensitive.ts'
 import {readVaultKeys} from './vault-crypto.ts'
@@ -19,7 +21,7 @@ import { createEvolutionConnection } from './evolution.ts'
 
 import { createMachineStore } from './campaigns/machine-store.ts'
 import { createWebhook } from './campaigns/webhook.ts'
-import { runSchemaMigrations } from './schema-migrations.ts'
+import { prepareRadar } from './radar-release.ts'
 
 const config = readConfig(process.env)
 const evolution = config.EVOLUTION_PUBLIC_URL && config.EVOLUTION_API_KEY && config.EVOLUTION_INSTANCE_NAME && config.KOI_EVOLUTION_WORKSPACE_ID
@@ -50,8 +52,23 @@ const statistics = inboxMachine && config.ZERNIO_API_KEY && config.ZERNIO_PROFIL
   : undefined
 const sensitive=sensitiveServices(config.KOI_SUPABASE_URL,config.KOI_SUPABASE_PUBLISHABLE_KEY,readVaultKeys(process.env.KOI_VAULT_KEYS,process.env.KOI_VAULT_KEY_VERSION))
 const push=createPushService(process.env)
-const server = createApp({ push, sensitive, statistics, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
-await runSchemaMigrations(process.env)
+const demoClient=createClient(config.KOI_SUPABASE_URL,config.KOI_SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}})
+const demo=async(ticket:string)=>{
+  const {data,error}=await demoClient.rpc("koi_demo_v2",{ticket})
+  if(error)throw Error("demo_unavailable")
+  return data
+}
+const radarEnabled=await prepareRadar(process.env,async()=>{
+  const {data,error}=await demoClient.rpc("koi_radar_schema_v2").abortSignal(AbortSignal.timeout(5000))
+  return !error && data===true
+})
+console.log(JSON.stringify({event:"radar_release",enabled:radarEnabled}))
+function remoteConfig(){
+  if(!radarEnabled)return
+  try{return configureRemote(async(name,args)=>{const {data,error}=await demoClient.rpc(name,args);if(error)throw Error("mcp_denied");return data},process.env)}catch{console.error("mcp_configuration_disabled");return}
+}
+const remote=remoteConfig()
+const server = createApp({ radarEnabled, remote, demo, push, sensitive, statistics, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
 server.listen(config.PORT, '0.0.0.0', () => console.log(`Koi API listening on ${config.PORT}`))
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

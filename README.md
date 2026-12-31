@@ -72,7 +72,9 @@ Copiar `.env.example` y completar los valores en el entorno del servidor. No sub
 | `EVOLUTION_API_KEY` | Clave existente de Evolution, solo en el servidor |
 | `EVOLUTION_INSTANCE_NAME` | Nombre exacto de la instancia conectada |
 | `KOI_EVOLUTION_WORKSPACE_ID` | UUID del espacio Koi, distinto de la referencia de Supabase |
-| `KOI_MIGRATION_DATABASE_URL` | Conexión directa o Session Pooler (puerto 5432) con permiso para crear tablas. La API la usa al arrancar. No es el Transaction Pooler (6543) ni un login de Inbox. `KOI_ADMIN_DATABASE_URL` vale igual |
+| `KOI_MIGRATION_DATABASE_URL` | Solo durante la migración autorizada, con TLS y permisos de esquema. |
+| `KOI_RADAR_MIGRATE` | Solo `true` habilita migración al iniciar la API. |
+| `KOI_RADAR_ENABLED` | Solo `true` habilita el piloto con el esquema validado. Configurar también en el worker de regalos. |
 | `META_ACCESS_TOKEN` | Solo en el worker de ingreso. Completa el nombre real del anuncio. Si falta, el worker sigue sin llamar a Meta |
 
 Las cuatro variables de Evolution se completan juntas. Si todas están vacías, la API funciona y devuelve `not_configured`; una configuración parcial impide el arranque. La API verifica cada token con Supabase y nunca usa una clave `service_role` para saltar RLS.
@@ -100,17 +102,15 @@ El frontend también necesita su URL y clave publishable de Supabase. Nunca debe
 
 ## Base de datos
 
-Al arrancar, la API toma un advisory lock de Postgres para que otra réplica o el worker de ingreso no migren al mismo tiempo. Cada archivo pendiente corre en su propia transacción. Si uno falla, esa transacción se revierte, el error queda en el log y la API igual empieza a escuchar: un archivo mal formado no tira el servicio.
+El piloto está desactivado por defecto. Seguir [el procedimiento de publicación y recuperación](docs/radar-publicacion.md). El worker de ingreso no aplica migraciones. Reservar la conexión directa o Session Pooler de puerto 5432 para la ejecución autorizada de la migración. El Transaction Pooler de puerto 6543 no sirve para el bloqueo de sesión.
 
-La primera vez el historial viejo no se vuelve a ejecutar. Esas migraciones ya se aplicaron a mano y no tienen registro. Si existe `public.koi_lead_ad_origins`, el arranque marca como aplicadas todas las versiones hasta `20261215120000_lead_ad_attribution.sql` inclusive, sin ejecutarlas, y después aplica solo las más nuevas (por ejemplo `20261215143000_lead_ad_account_link.sql`). Si esa tabla no existe, aplica `20261215120000_lead_ad_attribution.sql` y luego las posteriores.
-
-Hace falta `KOI_MIGRATION_DATABASE_URL` en el servicio `koi-api` de Dokploy: la misma conexión directa o Session Pooler que `KOI_ADMIN_DATABASE_URL`, puerto 5432, con un rol que pueda crear tablas. Los logins `koi_inbox_gateway` y `koi_inbox_ingest` no pueden. El Transaction Pooler (6543) tampoco sirve para el lock. La imagen ya define `KOI_DATABASE_CA_FILE`. Si la variable no está, la API arranca y deja `schema_migrations_skipped` en el log. Podés repetir la misma variable en el worker de ingreso; si no está ahí, migra igual la API.
+El instalador comprueba historial y esquema de Studio antes de registrar los archivos existentes hasta agenda. Cada archivo nuevo se confirma por separado. Si una migración falla se conserva el progreso anterior. Mantener el piloto cerrado hasta reconfirmar el esquema.
 
 El worker de ingreso completa los nombres de anuncios que todavía son solo el titular, usando `META_ACCESS_TOKEN`. Sin ese token no llama a Meta y el ingreso de mensajes sigue. No hace falta ejecutar `scripts/backfill-ad-names.ts` en el despliegue.
 
 `supabase/bootstrap.sql` es una plantilla para asignar un administrador existente en Auth; no cambia contraseñas ni envía invitaciones.
 
-La migración `koi_retire_legacy_access` cerró el acceso por API de las tablas del proyecto anterior, conservando sus datos. Las migraciones posteriores se agregan como archivos nuevos. El arranque de la API las aplica; no hace falta correrlas a mano.
+La migración `koi_retire_legacy_access` cerró el acceso por API de las tablas del proyecto anterior, conservando sus datos. Las migraciones posteriores se agregan como archivos nuevos. Aplicarlas en el paso controlado de migración.
 
 ## Verificación operativa y rollback
 

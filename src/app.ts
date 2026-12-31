@@ -1,3 +1,6 @@
+import {consent,remoteRoute,type Remote} from "./mcp-http.ts"
+import {mcp} from "./mcp.ts"
+import { prospect } from "./prospect.ts"
 import type { PushService } from './push.ts'
 import {portalQuery,sensitiveRoute,type SensitiveServices} from './sensitive.ts'
 import { inboxReadRoute,type InboxReadMedia } from './inbox/read.ts'
@@ -41,7 +44,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number) {
   return Buffer.concat(chunks)
 }
 
-export function createApp(options: { push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
+export function createApp(options: { radarEnabled?:boolean; generateGift?:typeof import('./gifts/discover.ts').discover; remote?:Remote; demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
   let uploads = 0
   let activeInboxPosts = 0
   const server = createServer(async (request, response) => {
@@ -62,7 +65,11 @@ export function createApp(options: { push?:PushService; sensitive?:SensitiveServ
       }
       const url = new URL(request.url ?? '/', 'http://localhost')
       const path = url.pathname
-      if (path === '/health' && request.method === 'GET') { send(200, { status: 'ok', service: 'koi-api', capabilities: ['imports', 'campaigns-v1', 'whatsapp-instances-v1'] }); return }
+      if(options.radarEnabled!==true && ['/api/prospect','/api/public/demo','/api/mcp','/api/mcp/consent','/oauth/token','/oauth/authorize'].includes(path)){
+        throw new ApiError(503,'Radar deshabilitado. Revisá la activación y la versión del esquema.')
+      }
+      if(options.remote&&await remoteRoute(request,response,url,options.origin,options.remote,()=>readBytes(request,16384),send))return
+      if (path === '/health' && request.method === 'GET') { send(200, { status: 'ok', service: 'koi-api', capabilities: ['imports', 'campaigns-v1', 'whatsapp-instances-v1',...(options.radarEnabled===true?['radar-v2']:[])] }); return }
       if (path === '/api/webhooks/evolution' && request.method === 'POST') {
         if (!options.webhook) throw new ApiError(503, 'Webhook no configurado.')
         send(200, await options.webhook(request.headers['x-koi-webhook-secret'], () => readBody(request, 262144))); return
@@ -75,9 +82,26 @@ export function createApp(options: { push?:PushService; sensitive?:SensitiveServ
         if(!options.sensitive)throw new ApiError(503,'Portal no disponible.')
         send(200,await options.sensitive.publicRead(portalQuery.parse(await readBody(request))));return
       }
+      if(path==="/api/public/demo" && request.method==="POST" && options.demo){
+        const {ticket}=z.object({ticket:z.uuid()}).parse(await readBody(request,256))
+        send(200,await options.demo(ticket));return
+      }
       const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '')?.[1]
       if (!token) throw new ApiError(401, 'Ingresá para continuar.')
       const store = await options.authorize(token)
+      if(path==="/api/mcp/consent"&&request.method==="POST"&&options.remote){send(200,await consent(store,options.remote,await readBody(request)));return}
+      if(path==="/api/mcp" && store.agent){
+        if(request.method!=="POST")throw new ApiError(405,"Usá POST.")
+        const result=await mcp(store.agent,request.headers["x-koi-agent"],await readBody(request))
+        if(!result){response.writeHead(202);response.end();return}
+        send(200,result);return
+      }
+      if(path==="/api/prospect" && request.method==="POST" && store.prospect){
+        const payload=await readBody(request,12000000)
+        if(payload && typeof payload==="object" && "op" in payload && payload.op==="music" && store.membership.role!=="admin")
+          throw new ApiError(403,"Solo un administrador puede cambiar la pista del equipo.")
+        send(200,await prospect(store.prospect,payload, options.generateGift));return
+      }
       if (path === '/api/push/config' && request.method === 'GET') {
         send(200,{publicKey:options.push?.publicKey ?? null});return
       }

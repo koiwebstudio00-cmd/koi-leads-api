@@ -18,6 +18,9 @@ export type LeadList = { id: string; name: string; description: string; created_
 export type ListInput = { name: string; description: string }
 export type ListPage = { lists: LeadList[]; total: number }
 export type UserStore = {
+  consent?: (op:string,p:object)=>Promise<unknown>
+  agent?: import("./mcp.ts").AgentCommand
+  prospect?: import("./prospect.ts").ProspectCommand
   inbox?: InboxQuery
   chat?: ChatCommand
   crm?: CrmCommand
@@ -65,6 +68,21 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
     const record = z.object({ workspace_id: z.uuid(), role: z.enum(['admin', 'operator']), koi_workspaces: z.object({ name: z.string() }) }).parse(data[0])
     const membership: Membership = { workspace_id: record.workspace_id, role: record.role, workspace_name: record.koi_workspaces.name }
     return {
+      async consent(op,p){const {data,error}=await client.rpc("koi_mcp_consent",{op,p});databaseError(error);return data},
+      async agent(capability,tool_name,args){
+        const {data,error}=await client.rpc("koi_agent_command",{capability,tool_name,args})
+        databaseError(error)
+        return data
+      },
+      async prospect(op,p) {
+        const {data,error}=await client.rpc("koi_radar_v2",{op,p})
+        if(error?.code==="PGRST202" || error?.code==="42883") throw new ApiError(503,"Radar deshabilitado. Falta actualizar el esquema de la base.")
+        if(op==="generate" && error?.code==="PT422") throw new ApiError(422,"Falta la web oficial en la ficha importada.")
+        if(op==="withdraw" && error?.code==="PT409") throw new ApiError(409,"No se puede retirar el lote. Revisá si contiene cambios, reservas, bajas o coincidencias.")
+        if(error?.code==="PT409") throw new ApiError(409,"La ficha cambió. Actualizá y revisá la selección.")
+        databaseError(error)
+        return data
+      },
       inbox: createInboxQuery(client),
       chat: createChatStore(client),
       crm: createCrmStore(client),

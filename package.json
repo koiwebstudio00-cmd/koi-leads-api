@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "check:openai": "node --use-env-proxy scripts/check-openai.ts",
     "dev": "node --env-file-if-exists=.env --watch src/index.ts",
     "start": "node --env-file-if-exists=.env src/index.ts",
     "typecheck": "tsc --noEmit",
@@ -16,12 +17,15 @@
     "test:postgres": "node --test test/postgres.integration.ts",
     "worker:campaigns": "node --env-file-if-exists=.env src/worker.ts",
     "worker:chat": "node --env-file-if-exists=.env src/chat-worker.ts",
+    "worker:gifts": "node --env-file-if-exists=.env src/gifts/worker.ts",
     "worker:inbox-ingest": "node --env-file-if-exists=.env.inbox-worker src/inbox/ingest-worker.ts",
     "setup:inbox": "node scripts/provision-inbox.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.111.0",
+    "cheerio": "1.1.2",
     "fflate": "0.8.3",
+    "ipaddr.js": "2.2.0",
     "papaparse": "5.7.0",
     "pg": "8.23.1",
     "read-excel-file": "9.3.14",
@@ -31,6 +35,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.15",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/node": "24.13.3",
     "@types/papaparse": "5.5.2",
     "@types/pg": "8.23.1",

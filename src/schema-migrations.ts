@@ -138,11 +138,32 @@ async function acquireLock(db: SqlClient, waitMs: number, sleep: (ms: number) =>
   }
 }
 
-export async function migrate(db: SqlClient, files: MigrationFile[], options: { lockWaitMs?: number, sleep?: (ms: number) => Promise<void> } = {}): Promise<MigrationReport> {
+// Hosted studio installations have two names with provider-assigned timestamps.
+// Require both the operator's reviewed history and the corresponding schema.
+const studioBaseline = '20261215183000_koi_studio_tasks_owner_agenda.sql'
+async function confirmedStudio(db:SqlClient) {
+  const check=await db.query(`select
+    exists(select from supabase_migrations.schema_migrations where name in ('lead_ad_account_link','koi_lead_ad_account_link'))
+    and exists(select from supabase_migrations.schema_migrations where name='koi_studio_tasks_owner_agenda')
+    and exists(select from information_schema.columns where table_schema='public' and table_name='koi_lead_ad_origins' and column_name='ad_account_id' and data_type='text')
+    and to_regprocedure('koi_private.meta_ad_account_id(text)') is not null
+    and to_regprocedure('koi_private.apply_meta_ad_names(uuid,jsonb)') is not null
+    and to_regprocedure('koi_private.unresolved_ad_ids(uuid,integer)') is not null
+    and to_regclass('public.koi_tasks') is not null
+    and to_regclass('public.koi_task_sections') is not null
+    and to_regclass('public.koi_task_label_links') is not null
+    and to_regprocedure('public.koi_studio_task_command(text,jsonb)') is not null
+    and to_regprocedure('koi_private.owner_agenda_worker(text,jsonb)') is not null
+    and to_regrole('koi_campaign_worker') is not null
+    as ready`)
+  return asBoolean(check.rows[0]?.ready)
+}
+export async function migrate(db: SqlClient, files: MigrationFile[], options: { studioBaseline?:boolean, lockWaitMs?: number, sleep?: (ms: number) => Promise<void> } = {}): Promise<MigrationReport> {
   const ordered = [...files].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   const acquired = await acquireLock(db, options.lockWaitMs ?? 0, options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))
   if (!acquired) return emptyReport('locked')
   try {
+    if(options.studioBaseline && !await confirmedStudio(db))return emptyReport('failed',{failed:studioBaseline,message:'studio_history_or_schema_mismatch'})
     await db.query(`create table if not exists public.koi_schema_migrations (
       filename text primary key,
       applied_at timestamptz not null default now()
@@ -151,7 +172,23 @@ export async function migrate(db: SqlClient, files: MigrationFile[], options: { 
     const applied = new Set(existing.rows.map(row => String(row.filename)))
     const baselined: string[] = []
     let executedBaseline = false
-    if (applied.size === 0) {
+    if (options.studioBaseline) {
+      const existingPilot=await db.query("select to_regclass('koi_private.prospect_candidates') is not null as present")
+      if(asBoolean(existingPilot.rows[0]?.present)!==applied.has('20261216120000_prospeccion.sql'))
+        return emptyReport('failed',{failed:studioBaseline,message:'pilot_ledger_mismatch'})
+      await db.query('begin')
+      try {
+        for(const f of ordered.filter(f=>f.name<=studioBaseline && !applied.has(f.name))){
+          await db.query('insert into public.koi_schema_migrations (filename) values ($1) on conflict do nothing',[f.name])
+          applied.add(f.name)
+          baselined.push(f.name)
+        }
+        await db.query('commit')
+      }catch(error){
+        await rollback(db)
+        return emptyReport('failed',{failed:studioBaseline,message:safeMessage(error)})
+      }
+    } else if (applied.size === 0) {
       const historical = ordered.filter(file => file.name <= BASELINE_MIGRATION)
       await db.query('begin')
       try {
@@ -224,7 +261,7 @@ function logReport(report: MigrationReport) {
 }
 
 export async function runSchemaMigrations(env: Record<string, string | undefined>, options: { announceMissing?: boolean } = {}) {
-  const connection = env.KOI_MIGRATION_DATABASE_URL?.trim() || env.KOI_ADMIN_DATABASE_URL?.trim()
+  const connection = env.KOI_MIGRATION_DATABASE_URL?.trim()
   if (!connection) {
     if (options.announceMissing !== false) console.error(JSON.stringify({ event: 'schema_migrations_skipped', reason: 'missing_KOI_MIGRATION_DATABASE_URL' }))
     return
@@ -252,7 +289,9 @@ export async function runSchemaMigrations(env: Record<string, string | undefined
         return { rows: result.rows as Array<Record<string, unknown>> }
       },
     }
-    logReport(await migrate(sql, await readMigrationFiles(), { lockWaitMs: 15_000 }))
+    const report=await migrate(sql,await readMigrationFiles(),{studioBaseline:true,lockWaitMs:15_000})
+    logReport(report)
+    return report.outcome==='applied'
   } catch (error) {
     console.error(JSON.stringify({ event: 'schema_migrations_failed', message: safeMessage(error) }))
   } finally {

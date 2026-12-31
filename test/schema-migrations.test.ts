@@ -201,3 +201,91 @@ test('the account-link migration is applied once through the runner and can be e
   assert.equal(still.rows[0]?.column_name, 'ad_account_id')
   await db.close()
 })
+
+test('Radar v2 reconciles recorded filenames, rolls back a failed file and replays safely', async (t) => {
+  const db = new PGlite()
+  t.after(() => db.close())
+  await db.exec(`create role anon; create role authenticated; create schema auth; create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    grant usage on schema auth,public to anon,authenticated; grant execute on function auth.uid() to anon,authenticated;`)
+  const files = await readMigrationFiles()
+  const pilot = '20261216120000'
+  const old = files.filter(f=>f.name<'20261216200000')
+  const client = clientFor(db)
+  for(const file of old.filter(f=>f.name<pilot))await db.exec(file.sql)
+  const {execFileSync} = await import('node:child_process')
+  const legacy = old.map(file=>process.env.KOI_TEST_LEGACY==='1' && /^202612161[23]/.test(file.name)
+    ? {...file, sql:execFileSync('git',['show','5dad68e:supabase/migrations/'+file.name],{encoding:'utf8'})}
+    : file)
+  const setup=await migrate(client,legacy)
+  assert.equal(setup.outcome,'applied',setup.message)
+  const user='11111111-1111-4111-8111-111111111111'
+  const space='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  await db.exec(`insert into auth.users values('${user}');
+    insert into koi_workspaces(id,name) values('${space}','Prueba');
+    insert into koi_workspace_members values('${space}','${user}','admin',now());
+    select set_config('request.jwt.claim.sub','${user}',false)`)
+  const ready=async()=> (await db.query<{ok:boolean}>("select to_regprocedure('public.koi_radar_v2(text,jsonb)') is not null as ok")).rows[0]?.ok
+  assert.equal(await ready(),false)
+  if(process.env.KOI_TEST_LEGACY==='1'){
+    for(const op of ['metrics','meetings'])await assert.rejects(db.query("select koi_prospect($1,'{}')",[op]),{code:'PT409'})
+  }
+  const target='20261216210000_radar_reconcile.sql'
+  const broken=await migrate(client,files.map(f=>f.name===target?{...f,sql:f.sql+'\nselect 1/0;'}:f))
+  assert.equal(broken.failed,target,broken.message)
+  assert.ok((await recorded(db)).includes('20261216200000_radar_activity.sql'))
+  assert.ok(!(await recorded(db)).includes(target))
+  assert.equal(await ready(),false)
+  const fixed=await migrate(client,files)
+  assert.deepEqual(fixed.applied,[target],fixed.message)
+  assert.equal(await ready(),true)
+  assert.deepEqual((await migrate(client,files)).applied,[])
+  await db.exec('set role authenticated')
+  for(const op of ['meetings','metrics','list']) assert.ok((await db.query<{data:unknown}>("select koi_radar_v2($1,'{}') as data",[op])).rows[0]?.data)
+})
+
+test('Fresh pilot after the tasks baseline without a runner ledger, then restore the pre-pilot backup',async()=>{
+  const db=new PGlite()
+  const files=await readMigrationFiles()
+  // Recreate the reported feature boundary by object, not by assuming Supabase
+  // and repository timestamps are the same. No connection to a hosted database.
+  await db.exec(`create role anon; create role authenticated; create schema auth; create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    grant usage on schema auth,public to anon,authenticated; grant execute on function auth.uid() to anon,authenticated;`)
+  for(const f of files.filter(f=>f.name<'20261216')) await db.exec(f.sql)
+  await db.exec(`create schema supabase_migrations;
+    create table supabase_migrations.schema_migrations(version text primary key,name text);
+    insert into supabase_migrations.schema_migrations values('20261215132704','koi_studio_tasks_owner_agenda')`)
+  const options={studioBaseline:true}
+  assert.equal((await migrate(clientFor(db),files,options)).outcome,'failed')
+  await db.exec("insert into supabase_migrations.schema_migrations values('20261215130000','lead_ad_account_link')")
+  await db.exec('alter table koi_lead_ad_origins rename column ad_account_id to test_missing')
+  assert.equal((await migrate(clientFor(db),files,options)).outcome,'failed')
+  await db.exec('alter table koi_lead_ad_origins rename column test_missing to ad_account_id')
+  assert.equal(await present(db,'public.koi_schema_migrations'),false)
+  assert.equal(await present(db,'public.koi_tasks'),true)
+  assert.equal(await present(db,'koi_private.prospect_candidates'),false)
+  await db.exec("insert into koi_workspaces(id,name) values('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','Ensayo de recuperación')")
+  const backup=await db.dumpDataDir('none')
+  try{
+    const release=await migrate(clientFor(db),files,options)
+    assert.equal(release.outcome,'applied',release.message)
+    assert.equal(release.applied.length,9)
+    assert.ok(release.applied.every(n=>n.startsWith('20261216')))
+    assert.ok(release.baselined.includes(PENDING))
+    assert.deepEqual((await migrate(clientFor(db),files,options)).applied,[])
+    await db.exec('set role anon')
+    assert.equal((await db.query<{ready:boolean}>('select koi_radar_schema_v2() ready')).rows[0]?.ready,true)
+    await assert.rejects(db.query("select koi_radar_v2('list','{}')"),{code:'42501'})
+    await db.exec('reset role')
+    await db.exec('alter table koi_leads disable trigger radar_crm_stop')
+    assert.equal((await db.query<{ready:boolean}>('select koi_radar_schema_v2() ready')).rows[0]?.ready,false)
+  }finally{await db.close()}
+  const restored=new PGlite({loadDataDir:backup})
+  try{
+    assert.equal(await present(restored,'public.koi_schema_migrations'),false)
+    assert.equal(await present(restored,'koi_private.prospect_candidates'),false)
+    assert.equal(await present(restored,'public.koi_tasks'),true)
+    assert.equal((await restored.query<{name:string}>('select name from koi_workspaces')).rows[0]?.name,'Ensayo de recuperación')
+  }finally{await restored.close()}
+})

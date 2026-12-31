@@ -1,3 +1,4 @@
+import {consent,remoteRoute,type Remote} from "./mcp-http.ts"
 import {mcp} from "./mcp.ts"
 import { prospect } from "./prospect.ts"
 import type { PushService } from './push.ts'
@@ -43,7 +44,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number) {
   return Buffer.concat(chunks)
 }
 
-export function createApp(options: { demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
+export function createApp(options: { remote?:Remote; demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
   let uploads = 0
   let activeInboxPosts = 0
   const server = createServer(async (request, response) => {
@@ -64,6 +65,7 @@ export function createApp(options: { demo?: (ticket:string)=>Promise<unknown>; p
       }
       const url = new URL(request.url ?? '/', 'http://localhost')
       const path = url.pathname
+      if(options.remote&&await remoteRoute(request,response,url,options.origin,options.remote,()=>readBytes(request,16384),send))return
       if (path === '/health' && request.method === 'GET') { send(200, { status: 'ok', service: 'koi-api', capabilities: ['imports', 'campaigns-v1', 'whatsapp-instances-v1'] }); return }
       if (path === '/api/webhooks/evolution' && request.method === 'POST') {
         if (!options.webhook) throw new ApiError(503, 'Webhook no configurado.')
@@ -84,6 +86,7 @@ export function createApp(options: { demo?: (ticket:string)=>Promise<unknown>; p
       const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '')?.[1]
       if (!token) throw new ApiError(401, 'Ingresá para continuar.')
       const store = await options.authorize(token)
+      if(path==="/api/mcp/consent"&&request.method==="POST"&&options.remote){send(200,await consent(store,options.remote,await readBody(request)));return}
       if(path==="/api/mcp" && store.agent){
         if(request.method!=="POST")throw new ApiError(405,"Usá POST.")
         const result=await mcp(store.agent,request.headers["x-koi-agent"],await readBody(request))

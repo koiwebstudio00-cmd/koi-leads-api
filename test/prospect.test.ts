@@ -151,6 +151,171 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     ).blocked,
   )
   await t.test(
+    'OAuth remoto HTTP con PKCE, rotación, aislamiento de permisos y revocación',
+    async (t) => {
+      const { createApp } = await import('../src/app.ts')
+      const { createHash, randomBytes } = await import('node:crypto')
+      const origin = 'https://api.example.test',
+        resource = origin + '/api/mcp',
+        client_id = 'test',
+        redirect_uri = 'https://example.test/callback'
+      const authToken = randomUUID()
+      const invoke = async (sql: string, args: unknown[], admin = false) =>
+        db.transaction(async (tx) => {
+          await tx.exec(
+            admin ? 'set local role authenticated' : 'set local role anon',
+          )
+          if (admin)
+            await tx.query(
+              "select set_config('request.jwt.claim.sub',$1,true)",
+              [user],
+            )
+          return (await tx.query<{ result: unknown }>(sql, args)).rows[0]!
+            .result
+        })
+      const server = createApp({
+        origin: 'https://app.example.test',
+        remote: {
+          origin,
+          clients: [
+            {
+              id: client_id,
+              redirect: redirect_uri,
+              scopes: ['tasks', 'agenda'],
+            },
+          ],
+          exchange: (p) =>
+            invoke('select koi_mcp_exchange($1) result', [JSON.stringify(p)]),
+          invoke: (token, res, tool, p) =>
+            invoke('select koi_mcp_remote($1,$2,$3,$4) result', [
+              token,
+              res,
+              tool,
+              JSON.stringify(p),
+            ]),
+        },
+        authorize: async (token) => {
+          assert.equal(token, authToken)
+          return {
+            membership: { role: 'admin' },
+            consent: (op: string, p: object) =>
+              invoke(
+                'select koi_mcp_consent($1,$2) result',
+                [op, JSON.stringify(p)],
+                true,
+              ),
+          } as unknown as import('../src/store.ts').UserStore
+        },
+      })
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      t.after(() => {
+        server.close()
+      })
+      const address = server.address()
+      assert(address && typeof address !== 'string')
+      const base = 'http://127.0.0.1:' + address.port
+      const post = (path: string, body: object, token?: string) =>
+        fetch(base + path, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          },
+          body: JSON.stringify(body),
+        })
+      const consent = async (p: object) =>
+        (await post('/api/mcp/consent', p, authToken)).json()
+      const exchange = (params: Record<string, string>) =>
+        fetch(base + '/oauth/token', {
+          method: 'POST',
+          body: new URLSearchParams({ client_id, resource, ...params }),
+        })
+      const verifier = randomBytes(48).toString('base64url')
+      const query = {
+        client_id,
+        redirect_uri,
+        resource,
+        state: randomUUID(),
+        response_type: 'code',
+        code_challenge_method: 'S256',
+        code_challenge: createHash('sha256')
+          .update(verifier)
+          .digest('base64url'),
+      }
+      assert.equal(
+        (
+          await (
+            await fetch(base + '/.well-known/oauth-protected-resource/api/mcp')
+          ).json()
+        ).resource,
+        resource,
+      )
+      const auth = await fetch(
+        base + '/oauth/authorize?' + new URLSearchParams(query),
+        { redirect: 'manual' },
+      )
+      assert.equal(auth.status, 302)
+      assert.equal((await post('/api/mcp', {})).status, 401)
+      assert.equal(
+        (
+          await post(
+            '/api/mcp/consent',
+            { op: 'grant', query, scopes: ['finance'] },
+            authToken,
+          )
+        ).status,
+        403,
+      )
+      const { redirect } = await consent({
+        op: 'grant',
+        query,
+        scopes: ['tasks'],
+      })
+      const code = new URL(redirect).searchParams.get('code')!
+      const grant = {
+        code,
+        redirect_uri,
+        grant_type: 'authorization_code',
+        code_verifier: verifier,
+      }
+      assert.equal(
+        (await exchange({ ...grant, code_verifier: 'x'.repeat(43) })).status,
+        400,
+      )
+      const session = await (await exchange(grant)).json()
+      assert.equal((await exchange(grant)).status, 400)
+      const body = { id: 1, method: 'tools/list', jsonrpc: '2.0' }
+      const response = await (
+        await post('/api/mcp', body, session.access_token)
+      ).json()
+      assert.deepEqual(
+        response.result.tools.map((v: { name: string }) => v.name),
+        ['tasks'],
+      )
+      const refresh = {
+        grant_type: 'refresh_token',
+        refresh_token: session.refresh_token,
+      }
+      const rotated = await (await exchange(refresh)).json()
+      assert.equal((await exchange(refresh)).status, 400)
+      assert.equal(
+        (await post('/api/mcp', body, session.access_token)).status,
+        401,
+      )
+      assert.equal(
+        (await post('/api/mcp', body, rotated.access_token)).status,
+        200,
+      )
+      const [entry] = await consent({ op: 'list' })
+      assert.equal(await consent({ op: 'revoke', id: entry.id }), true)
+      assert.equal(
+        (await post('/api/mcp', body, rotated.access_token)).status,
+        401,
+      )
+    },
+  )
+  await t.test(
     'Tanda piloto, verificación manual, bloqueo heredado y seguimiento',
     async () => {
       const pilot = Array.from({ length: 40 }, (_, i) => ({

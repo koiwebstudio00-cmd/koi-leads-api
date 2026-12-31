@@ -18,6 +18,7 @@ export type LeadList = { id: string; name: string; description: string; created_
 export type ListInput = { name: string; description: string }
 export type ListPage = { lists: LeadList[]; total: number }
 export type UserStore = {
+  consent?: (op:string,p:object)=>Promise<unknown>
   agent?: import("./mcp.ts").AgentCommand
   prospect?: import("./prospect.ts").ProspectCommand
   inbox?: InboxQuery
@@ -67,6 +68,7 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
     const record = z.object({ workspace_id: z.uuid(), role: z.enum(['admin', 'operator']), koi_workspaces: z.object({ name: z.string() }) }).parse(data[0])
     const membership: Membership = { workspace_id: record.workspace_id, role: record.role, workspace_name: record.koi_workspaces.name }
     return {
+      async consent(op,p){const {data,error}=await client.rpc("koi_mcp_consent",{op,p});databaseError(error);return data},
       async agent(capability,tool_name,args){
         const {data,error}=await client.rpc("koi_agent_command",{capability,tool_name,args})
         databaseError(error)

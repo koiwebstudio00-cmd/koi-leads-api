@@ -95,6 +95,7 @@ const entries = Object.entries(tools).map(([name, [description, shape]]) => {
     },
   }
 })
+export const scopeNames = entries.map((e) => e.tool.name)
 export async function mcp(
   command: AgentCommand,
   capability: unknown,

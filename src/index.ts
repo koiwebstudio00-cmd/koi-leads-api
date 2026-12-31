@@ -1,3 +1,4 @@
+import {configureRemote} from "./mcp-http.ts"
 import {createClient} from "@supabase/supabase-js"
 import {createPushService} from './push.ts'
 import {sensitiveServices} from './sensitive.ts'
@@ -53,7 +54,8 @@ const sensitive=sensitiveServices(config.KOI_SUPABASE_URL,config.KOI_SUPABASE_PU
 const push=createPushService(process.env)
 const demoClient=createClient(config.KOI_SUPABASE_URL,config.KOI_SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}})
 const demo=async(ticket:string)=>(await demoClient.rpc("koi_prospect_demo",{ticket})).data
-const server = createApp({ demo, push, sensitive, statistics, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
+const remote=configureRemote(async(name,args)=>{const {data,error}=await demoClient.rpc(name,args);if(error)throw Error("mcp_denied");return data},process.env)
+const server = createApp({ remote, demo, push, sensitive, statistics, inboxRichEnabled:config.KOI_INBOX_RICH_ENABLED==='true',inboxSendEnabled:config.KOI_INBOX_SEND_ENABLED==='true',inbox,inboxWebhook,inboxMedia, origin: config.KOI_APP_ORIGIN, authorize: createAuthorizer(config.KOI_SUPABASE_URL, config.KOI_SUPABASE_PUBLISHABLE_KEY), evolution, webhook, whatsapp, readChatMedia: chatProvider?.read, relayChatMedia: config.KOI_RELAY_CHAT_MEDIA === 'true' ? createChatMediaRelay() : undefined, syncChatHistory })
 await runSchemaMigrations(process.env)
 server.listen(config.PORT, '0.0.0.0', () => console.log(`Koi API listening on ${config.PORT}`))
 for (const signal of ['SIGINT', 'SIGTERM']) {

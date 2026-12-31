@@ -1,3 +1,4 @@
+import { jobTools, researchProposal } from './agent-jobs.ts'
 import { z } from 'zod'
 import { ApiError } from './store.ts'
 export type AgentCommand = (
@@ -18,6 +19,10 @@ const candidate = {
   offer: z.enum(['A', 'B']).optional(),
   evidence: text.optional(),
 }
+const jobContext =
+  process.env.KOI_AGENT_JOBS_ENABLED === 'true'
+    ? { job_id: id.optional(), epoch: z.int().min(1).max(3).optional() }
+    : {}
 const edit = { id, request_id: id, revision: z.number().int().positive() }
 const dates = {
   from: z.iso.date().optional(),
@@ -32,6 +37,7 @@ const summary = {
   id: id.optional(),
 }
 const tools = {
+  ...(process.env.KOI_AGENT_JOBS_ENABLED === 'true' ? jobTools : {}),
   inbox: [
     'Conversaciones entrantes por fecha. pending para pendientes, detail para nombres y enlaces',
     { ...summary, platform: z.enum(['whatsapp', 'instagram']).optional() },
@@ -57,7 +63,7 @@ const tools = {
   leads: ['Buscar o consultar leads del CRM', find],
   prospects: [
     'Buscar o consultar candidatos del Radar. available excluye reservas activas y fichas bloqueadas o en curso',
-    { ...find, available: z.boolean().optional() },
+    { ...find, available: z.boolean().optional(), ...jobContext },
   ],
   followups: ['Próximos seguimientos por lead', { ...page, id: id.optional() }],
   activity: ['Actividad del candidato', { ...page, id }],
@@ -70,11 +76,11 @@ const tools = {
   claim: ['Reservar candidato durante 30 minutos', edit],
   observe: [
     'Actualizar observación respaldada por evidencia. Invalida el borrador',
-    { ...edit, observation: text, evidence: text },
+    { ...edit, ...jobContext, observation: text, evidence: text },
   ],
   draft: [
     'Solicitar revisión humana de un texto. Nunca envía',
-    { ...edit, body: text },
+    { ...edit, ...jobContext, body: text },
   ],
   outcome: [
     'Registrar resultado ya ocurrido con evidencia. record requiere aprobación previa',
@@ -86,13 +92,17 @@ const tools = {
   ],
 } as const
 const entries = Object.entries(tools).map(([name, [description, shape]]) => {
-  const schema = z.strictObject(shape)
+  const base = z.strictObject(shape)
+  const structured =
+    name === 'propose' && process.env.KOI_AGENT_JOBS_ENABLED === 'true'
+  const schema = structured ? z.union([base, researchProposal]) : base
+  const jsonSchema = z.toJSONSchema(schema)
   return {
     schema,
     tool: {
       name,
       description,
-      inputSchema: z.toJSONSchema(schema),
+      inputSchema: structured ? { ...jsonSchema, type: 'object' } : jsonSchema,
       annotations: {
         readOnlyHint: !('request_id' in shape),
         openWorldHint: false,

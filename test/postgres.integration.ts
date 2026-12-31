@@ -376,3 +376,55 @@ test('Radar serializa reservas de agentes en dos conexiones PostgreSQL independi
   for(const c of clients){await c.query('rollback');c.release()}
  }
 })
+
+test('agent jobs skip locked rows across two authenticated connections and deduplicate concurrent requests',async()=>{
+ const keys=[randomUUID(),randomUUID()]
+ await db.query('insert into koi_private.agent_job_enabled values($1)',[workspace])
+ for(const key of keys)await db.query(`insert into koi_private.prospect_agents(workspace_id,user_id,fingerprint,scopes,expires)
+  values($1,$2,sha256(convert_to($3,'UTF8')),array['jobs.enqueue','jobs.claim','prospects','propose'],now()+interval '1 hour')`,[workspace,user,key])
+ await db.query(`insert into koi_private.agent_job_lanes select id,'research_prospects',n,'AR','A'
+  from koi_private.prospect_agents cross join unnest(array['uno','dos']) n where 'jobs.claim'=any(scopes)`)
+ const connections=await Promise.all([db.connect(),db.connect()])
+ const call=async(i:number,op:string,args:object)=>(await connections[i]!.query('select koi_agent_command($1,$2,$3) as job',[keys[i],op,args])).rows[0].job
+ try{
+  for(const c of connections){
+   await c.query("select set_config('request.jwt.claim.sub',$1,false)",[user])
+   await c.query("set role authenticated; set statement_timeout='3s'")
+  }
+  const enqueue=(i:number,niche:string)=>call(i,'jobs.enqueue',{request_id:randomUUID(),payload:{
+   kind:'research_prospects',niche,country:'AR',offer:'A',count:1,allowed_sources:['radar','public_web'],budget:0,send:false}})
+  const pair=await Promise.all([enqueue(0,'uno'),enqueue(1,'uno')])
+  assert.equal(pair[0].id,pair[1].id)
+  const second=await enqueue(1,'dos')
+  await connections[0]!.query('begin')
+  assert.equal((await call(0,'jobs.claim',{request_id:randomUUID()})).id,pair[0].id)
+  assert.equal((await call(1,'jobs.claim',{request_id:randomUUID()})).id,second.id)
+  await connections[0]!.query('commit')
+  const findings=await Promise.all([pair[0],second].map((job,i)=>call(i,'propose',{
+    request_id:randomUUID(),job_id:job.id,epoch:1,business:{company:'Laboratorio ficticio',category:job.payload.niche,
+      country:'AR',offer:'A',source_url:'https://fixture.example/',channels:{website:i?'www.fixture.example':'https://FIXTURE.example/'}}})))
+  assert.deepEqual(findings.map(f=>f.outcome).sort(),['new','skipped'])
+  assert.equal((await db.query("select count(*) as n from koi_private.prospect_candidates where profile->>'website'='https://fixture.example'")).rows[0].n,'1')
+  const partial=findings[0].outcome==='new'?pair[0].id:second.id
+  await db.query("update koi_private.agent_jobs set deadline=now()-interval '1 hour', ready_at=now()-interval '5 minutes' where id=$1",[partial])
+  const progress=(await db.query('select koi_private.job_info(j,null) info from koi_private.agent_jobs j where id=$1',[partial])).rows[0].info
+  assert.equal(progress.status,'needs_human_review')
+  assert.equal(progress.recovery,'partial_research')
+  assert.equal(progress.retry_at,null)
+  assert.equal(await call(0,'jobs.claim',{request_id:randomUUID(),id:partial}),null)
+  assert.equal(await call(1,'jobs.claim',{request_id:randomUUID(),id:partial}),null)
+  assert.equal(await call(1,'jobs.claim',{request_id:randomUUID()}),null)
+  await db.query('update koi_private.agent_job_enabled set daily_limit=3 where workspace_id=$1',[workspace])
+  const admissions=await Promise.allSettled([enqueue(0,'tres'),enqueue(1,'cuatro')])
+  assert.equal(admissions.filter(x=>x.status==='fulfilled').length,1)
+  assert.equal(admissions.filter(x=>x.status==='rejected' && x.reason.code==='PT409').length,1)
+  await db.query('update koi_private.agent_job_enabled set daily_limit=4 where workspace_id=$1',[workspace])
+  await enqueue(1,'cinco')
+  await db.query(`insert into koi_private.agent_job_lanes select id,'research_prospects',n,'AR','A'
+   from koi_private.prospect_agents cross join unnest(array['tres','cuatro','cinco']) n where 'jobs.claim'=any(scopes)`)
+  await db.query('select koi_private.cancel_agent_job($1,$2)',[workspace,pair[0].id])
+  keys[1]=keys[0]!
+  const race=await Promise.all([call(0,'jobs.claim',{request_id:randomUUID()}),call(1,'jobs.claim',{request_id:randomUUID()})])
+  assert.equal(race.filter(Boolean).length,1)
+ }finally{for(const c of connections){await c.query('rollback; reset role; reset statement_timeout');c.release(true)}}
+})

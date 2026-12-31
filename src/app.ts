@@ -89,6 +89,19 @@ export function createApp(options: { radarEnabled?:boolean; generateGift?:typeof
       const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '')?.[1]
       if (!token) throw new ApiError(401, 'Ingresá para continuar.')
       const store = await options.authorize(token)
+      if (path === '/api/agent-jobs/summary') {
+        if (options.radarEnabled !== true || process.env.KOI_AGENT_JOBS_ENABLED !== 'true' || !store.agentSummary)
+          throw new ApiError(404, 'Resumen no disponible.')
+        if (request.method !== 'GET') throw new ApiError(405, 'Usá GET.')
+        if (store.membership.role !== 'admin') throw new ApiError(403, 'Solo administradores.')
+        if (url.search) throw new ApiError(400, 'El resumen no acepta filtros.')
+        const count = z.int().nonnegative()
+        send(200, z.strictObject({
+          day: z.iso.date(), queued: count, leased: count, completed: count, review: count,
+          cancelled: count, new: count, enriched: count,
+        }).parse(await store.agentSummary()))
+        return
+      }
       if(path==="/api/mcp/consent"&&request.method==="POST"&&options.remote){send(200,await consent(store,options.remote,await readBody(request)));return}
       if(path==="/api/mcp" && store.agent){
         if(request.method!=="POST")throw new ApiError(405,"Usá POST.")

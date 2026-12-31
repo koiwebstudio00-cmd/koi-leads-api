@@ -1,3 +1,5 @@
+import { once } from 'node:events'
+import { seedInbox, inboxFixture } from './inbox-fixture.ts'
 import { mcp } from '../src/mcp.ts'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -137,6 +139,67 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     ).blocked,
   )
   await t.test(
+    'Tanda piloto, verificación manual, bloqueo heredado y seguimiento',
+    async () => {
+      const pilot = Array.from({ length: 40 }, (_, i) => ({
+        name: 'Demo',
+        source: 'fixture',
+        offer: i < 20 ? 'A' : 'B',
+        email: 'piloto' + i + '@example.test',
+      }))
+      const report = await call('preview', { rows: pilot })
+      assert.equal(
+        report.rows.filter((row: { kind: string }) => row.kind === 'new')
+          .length,
+        40,
+      )
+      await upload([
+        { source: 'fixture', email: 'stop@example.test', do_not_contact: true },
+      ])
+      assert.ok(
+        (
+          await upload([
+            {
+              source: 'fixture',
+              name: 'Bloqueado',
+              email: 'stop@example.test',
+            },
+          ])
+        ).rows[0].blocked,
+      )
+      await upload([pilot[0]])
+      const candidate = (await call('list')).items.find(
+        (i: any) => i.profile.email === pilot[0]!.email,
+      )
+      const id = candidate.id
+      const draft = {
+        destination: pilot[0]!.email,
+        channel: 'email',
+        body: 'hola',
+      }
+      await assert.rejects(call('draft', { id, revision: 1, ...draft }))
+      await call('verify', {
+        id,
+        revision: 1,
+        confirmed: true,
+        channel: 'email',
+        offer: 'A',
+        observation: 'tu taller',
+        evidence: 'fuente',
+      })
+      await call('draft', { id, revision: 2, ...draft })
+      await call('approve', { id, revision: 3, draft })
+      await call('record', { id, revision: 4 })
+      const open = async () =>
+        (await db.query("select * from koi_followups where status='pending'"))
+          .rows.length
+      assert.equal(await open(), 1)
+      await assert.rejects(call('draft', { id, revision: 5, ...draft }))
+      await call('pause', { id, revision: 5 })
+      assert.equal(await open(), 0)
+    },
+  )
+  await t.test(
     'MCP respeta workspace, reserva, herramientas y replay',
     async () => {
       const first = randomUUID(),
@@ -214,11 +277,111 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         (await command(first, 'activity', { id: item.id })).length,
         2,
       )
-      assert.equal((await command(first, 'leads', {})).length, 10)
+      assert.equal((await command(first, 'leads', {})).length, 11)
       assert.deepEqual(await command(first, 'followups', {}), [])
       assert.equal((await command(first, 'gift', { id: item.id })).job, null)
+      await seedInbox(db, workspace, user)
+      await db.exec(
+        "update koi_private.prospect_agents set scopes=scopes||array['inbox','tasks','agenda','outbound','projects','deliveries','metrics','pipeline','finance']",
+      )
+      assert.equal(
+        (await command(first, 'inbox', { status: 'pending' })).total,
+        2,
+      )
+      assert.equal((await command(first, 'inbox', {})).items, null)
+      assert.equal(
+        (
+          await command(first, 'inbox', {
+            detail: true,
+            timezone: 'Europe/Madrid',
+          })
+        ).items[0].label,
+        'Ana Inbox',
+      )
+      for (const section of [
+        'tasks',
+        'agenda',
+        'outbound',
+        'projects',
+        'deliveries',
+        'metrics',
+        'pipeline',
+      ])
+        assert.ok((await command(first, section, {})).total >= 0)
+      const detail = { id: inboxFixture.waChat, channel: 'inbox' }
+      await assert.rejects(command(first, 'message_detail', detail), {
+        code: '42501',
+      })
+      await db.exec(
+        "update koi_private.prospect_agents set scopes=scopes||array['message_detail']",
+      )
+      assert.equal((await command(first, 'message_detail', detail)).length, 1)
+      await assert.rejects(command(first, 'finance', {}), { code: '42501' })
       await db.exec('update koi_private.prospect_agents set revoked=true')
       await assert.rejects(command(first, 'scopes', {}), { code: '42501' })
     },
   )
+})
+
+test('El transporte stdio llega al endpoint privado sin compartir la sesión con las herramientas', async (t) => {
+  const { createApp } = await import('../src/app.ts')
+  const { spawn } = await import('node:child_process')
+
+  const { ApiError } = await import('../src/store.ts')
+  const token = randomUUID(),
+    cap = randomUUID()
+  const server = createApp({
+    origin: 'http://localhost',
+    authorize: async (value) => {
+      if (value !== token) throw new ApiError(401, 'Sesión inválida')
+      return {
+        agent: async (key: string, tool: string) => {
+          assert.equal(key, cap)
+          return tool === 'scopes' ? ['leads'] : [{ name: 'Demo' }]
+        },
+      } as unknown as import('../src/store.ts').UserStore
+    },
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+  })
+  const address = server.address()
+  assert(address && typeof address !== 'string')
+  const url = 'http://127.0.0.1:' + address.port + '/api/mcp'
+  assert.equal((await fetch(url, { method: 'POST' })).status, 401)
+  const child = spawn(process.execPath, ['scripts/mcp-stdio.ts'], {
+    env: { KOI_MCP_URL: url, KOI_MCP_USER_JWT: token, KOI_MCP_AGENT: cap },
+  })
+  let output = ''
+  child.stdout.on('data', (chunk) => {
+    output += chunk
+  })
+  for (const [id, method] of [
+    'initialize',
+    'tools/list',
+    'tools/call',
+    'tools/call',
+  ].entries()) {
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method,
+        id,
+        params: { name: id === 3 ? 'send' : 'leads' },
+      }) + '\n',
+    )
+  }
+  child.stdin.end()
+  await once(child, 'close')
+  assert(!output.includes(token) && !output.includes(cap))
+  const replies = output
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.equal(replies[0].result.serverInfo.name, 'koi-leads')
+  assert.equal(replies[1].result.tools.length, 1)
+  assert.match(replies[2].result.content[0].text, /Demo/)
+  assert.equal(replies[3].error.code, -32602)
 })

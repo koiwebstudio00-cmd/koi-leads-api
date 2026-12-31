@@ -57,6 +57,7 @@ export async function prospect(command: ProspectCommand, body: unknown) {
       op: z.enum([
         'list',
         'summary',
+        'verify',
         'preview',
         'commit',
         'draft',

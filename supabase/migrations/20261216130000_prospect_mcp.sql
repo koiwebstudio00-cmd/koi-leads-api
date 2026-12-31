@@ -15,6 +15,69 @@ alter table koi_private.prospect_calls enable row level security;
 revoke all on koi_private.prospect_agents,koi_private.prospect_calls from public,anon,authenticated;
 alter table koi_private.prospect_candidates add column agent uuid, add column lease_until timestamptz;
 
+create function koi_private.agent_studio(w uuid, section text, filters jsonb) returns jsonb
+language plpgsql security definer set search_path=pg_catalog as $$
+declare
+ zone_name text:=coalesce(filters->>'timezone','America/Argentina/Buenos_Aires');
+ first_day date:=(filters->>'from')::date;
+ last_day date:=(filters->>'to')::date;
+ result jsonb; target uuid:=(filters->>'id')::uuid;
+begin
+ if first_day>last_day then raise sqlstate '22023'; end if;
+ if section='finance' then
+  return public.koi_finance_command('summary',jsonb_build_object('from',first_day,'to',last_day));
+ end if;
+ if section='message_detail' then
+  if target is null then raise sqlstate '22023'; end if;
+  select coalesce(jsonb_agg(t),'[]') into result from (
+   select direction,sent_at,left(body,500) as excerpt from (
+    select direction,sent_at,body from koi_private.inbox_messages where workspace_id=w and conversation_id=target and filters->>'channel'='inbox' and not historical
+    union all
+    select direction,sent_at,body from koi_private.chat_messages where workspace_id=w and conversation_id=target and filters->>'channel'='outbound' and not historical
+   ) m where (first_day is null or sent_at>=first_day::timestamp at time zone zone_name)
+    and (last_day is null or sent_at<(last_day+1)::timestamp at time zone zone_name)
+   order by sent_at desc limit 10
+  ) t;
+  return result;
+ end if;
+ with records(id,label,state,day,href) as (
+  select i.id,l.name,case when i.last_live_inbound_at>coalesce(i.last_outbound_at,'-infinity') then 'pending' else 'answered' end,
+   (m.at_time at time zone zone_name)::date,'/inbox/'||i.id
+   from public.koi_inbox_conversations i join public.koi_leads l on l.workspace_id=w and l.id=i.lead_id
+   cross join lateral (select max(sent_at) at_time from koi_private.inbox_messages where workspace_id=w and conversation_id=i.id
+    and direction='in' and not historical and (last_day is null or sent_at<(last_day+1)::timestamp at time zone zone_name)) m
+   where section='inbox' and i.workspace_id=w and not i.archived and l.deleted_at is null and m.at_time is not null
+  union all
+  select o.id,o.name,case when koi_private.chat_needs_reply(o.id) and not exists(select from public.koi_suppressions s where s.workspace_id=w and s.phone=o.phone)
+   then 'pending' else 'answered' end,(m.at_time at time zone zone_name)::date,'/conversaciones/'||o.id
+   from public.koi_conversations o cross join lateral (select max(sent_at) at_time from koi_private.chat_messages where workspace_id=w and conversation_id=o.id
+    and direction='in' and not historical and (last_day is null or sent_at<(last_day+1)::timestamp at time zone zone_name)) m
+   where section='outbound' and o.workspace_id=w and not o.archived and m.at_time is not null
+  union all
+  select id,title,case when completed_at is null then 'pending' else 'completed' end,(due_at at time zone zone_name)::date,'/tareas/hoy'
+   from public.koi_tasks where section='tasks' and workspace_id=w
+  union all
+  select id,title,status,coalesce((starts_at at time zone zone_name)::date,due_date),case when kind='meeting' then '/agenda' else '/entregas/'||id end
+   from koi_private.delivery_items where workspace_id=w and ((section='agenda' and kind='meeting') or (section='deliveries' and kind in ('task','milestone')))
+  union all
+  select id,name,status,deadline,'/proyectos/'||id from koi_private.studio_projects where workspace_id=w and section='projects'
+  union all
+  select id,name,stage,(updated_at at time zone zone_name)::date,'/contactos/'||id from public.koi_leads where workspace_id=w and section='pipeline' and deleted_at is null
+  union all
+  select id,'',coalesce(flow->>'reply','unconfirmed'),(created at time zone zone_name)::date,'/prospeccion' from koi_private.prospect_candidates where workspace_id=w and section='metrics'
+ ), filtered as (
+  select * from records where (first_day is null or day>=first_day) and (last_day is null or day<=last_day)
+    and (not filters?'status' or state=filters->>'status') and (target is null or id=target)
+ )
+ select jsonb_build_object('total',count(*),'timezone',zone_name,'byStatus',
+   (select coalesce(jsonb_object_agg(state,n),'{}') from (select state,count(*) n from filtered group by state) s),
+   'items',case when filters->>'detail'='true' or target is not null then
+   (select coalesce(jsonb_agg(t),'[]') from (select * from filtered order by day desc nulls last,id limit 20) t) end)
+ into result from filtered;
+ return result;
+end $$;
+revoke all on function koi_private.agent_studio(uuid,text,jsonb) from public,anon,authenticated;
+
 create function public.koi_agent_command(capability text,tool_name text,args jsonb) returns jsonb
 language plpgsql security definer set search_path=pg_catalog as $$
 declare
@@ -42,7 +105,9 @@ begin
    return prev.result;
   end if;
  else rid:=gen_random_uuid(); end if;
- if tool_name='leads' then
+ if tool_name in ('inbox','outbound','message_detail','tasks','projects','deliveries','agenda','pipeline','metrics','finance') then
+  result:=koi_private.agent_studio(w,tool_name,args);
+ elsif tool_name='leads' then
   select coalesce(jsonb_agg(t),'[]') into result from (
    select id,name,company,product,stage,revision from public.koi_leads
    where workspace_id=w and deleted_at is null and (target is null or id=target)

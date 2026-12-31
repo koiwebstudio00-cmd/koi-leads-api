@@ -16,6 +16,11 @@ create table koi_private.prospect_channels(
  primary key(workspace_id,identity_key),
  foreign key(workspace_id,candidate) references koi_private.prospect_candidates
 );
+create table koi_private.prospect_optouts(
+ workspace_id uuid references public.koi_workspaces, identity_key text, primary key(workspace_id,identity_key)
+);
+alter table koi_private.prospect_optouts enable row level security;
+revoke all on koi_private.prospect_optouts from public,anon,authenticated;
 create table koi_private.prospect_events(
  workspace_id uuid, candidate uuid, actor uuid, action text, revision int, detail jsonb, occurred timestamptz default now(),
  primary key(workspace_id,candidate,revision)
@@ -75,8 +80,11 @@ begin
   begin
    for r in select value from jsonb_array_elements(p->'rows') loop
     n:=n+1;
-    if jsonb_typeof(r)<>'object' then raise sqlstate '22023'; end if;
-    select coalesce(jsonb_object_agg(key,value),'{}') into r from jsonb_each(r)
+    if jsonb_typeof(r)<>'object' or exists(select from jsonb_each(r) where key in
+     ('name','email','phone','company','source','channel','offer','score','verified','personal','category','product',
+      'country','observation','instagram','linkedin','do_not_contact','consent','source_id') and jsonb_typeof(value) in ('object','array'))
+    then raise sqlstate '22023'; end if;
+    select coalesce(jsonb_object_agg(key,case when key='evidence' then to_jsonb(value#>>'{}') else value end),'{}') into r from jsonb_each(r)
       where value not in ('null','""','[]','{}');
     phone_no:=regexp_replace(r->>'phone','[ +().-]','','g');
     if phone_no !~ '^[1-9][0-9]{9,14}$' then phone_no:=null; end if;
@@ -90,7 +98,8 @@ begin
     select array_agg(distinct candidate) into ids from koi_private.prospect_channels where workspace_id=w and identity_key=any(keys);
     select array_agg(id) into leads from public.koi_leads where workspace_id=w and (phone=phone_no or lower(email)=mail);
     select * into c from koi_private.prospect_candidates where workspace_id=w and id=ids[1];
-    stop:=stop or exists(select from public.koi_suppressions where workspace_id=w and phone=phone_no)
+    stop:=stop or exists(select from koi_private.prospect_optouts where workspace_id=w and identity_key=any(keys))
+      or exists(select from public.koi_suppressions where workspace_id=w and phone=phone_no)
       or exists(select from public.koi_leads where workspace_id=w and id=any(leads) and (consent='denied' or deleted_at is not null));
     r:=(r-'phone'-'email')||jsonb_strip_nulls(jsonb_build_object('phone',phone_no,'email',mail));
     kind:=case
@@ -108,6 +117,9 @@ begin
      when c.id is null and leads is null then 'new'
      when c.id is not null and c.profile @> r and (not stop or c.blocked) then 'duplicate'
      else 'enrich' end;
+    if stop then
+     insert into koi_private.prospect_optouts select w,k from unnest(keys) k on conflict do nothing;
+    end if;
     if stop or kind='conflict' then
      update koi_private.prospect_candidates set blocked=true,revision=revision+1,
        flow=(flow-'approval'-'share')||'{"paused":true}' where workspace_id=w and id=any(ids) and not blocked;
@@ -144,7 +156,16 @@ begin
     or exists(select from public.koi_leads where workspace_id=w and (id=c.lead or phone=phone_no or lower(email)=mail)
       and (consent='denied' or deleted_at is not null or id is distinct from c.lead)))
  then raise sqlstate '42501'; end if;
- if op='block' then
+ if op='verify' and p->>'confirmed'='true' and p->>'offer' in ('A','B')
+   and p->>'channel' in ('email','whatsapp','instagram','linkedin')
+   and length(trim(p->>'observation')) between 1 and 300 and length(trim(p->>'evidence')) between 1 and 500
+   and not f?'step' and not f?'reply' and r ? (case when p->>'channel'='whatsapp' then 'phone' else p->>'channel' end) then
+  c.profile:=r||jsonb_build_object('verified',true,'personal',true,'verified_by',u,'verified_at',now(),
+   'offer',p->>'offer','channel',p->>'channel','observation',trim(p->>'observation'),'evidence',trim(p->>'evidence'));
+  f:=f-'approval'-'draft';
+ elsif op='block' then
+  insert into koi_private.prospect_optouts select w,identity_key from koi_private.prospect_channels
+    where workspace_id=w and candidate=c.id on conflict do nothing;
   c.blocked:=true;
   f:=(f-'approval'-'share')||'{"paused":true}';
   if phone_no is not null then
@@ -158,9 +179,10 @@ begin
   if coalesce(length(msg),0) not between 1 and 1000 or dest is null
    or r->>'verified' is distinct from 'true' or r->>'personal' is distinct from 'true'
    or r->>'offer' is null or r->>'offer' not in ('A','B') or not r?'observation' or not r?'evidence'
-   or (f?'paused' and not f?'share') then raise sqlstate '22023'; end if;
+   or (f?'paused' and (not f?'share' or strpos(msg,f->>'share')=0))
+   or (not f?'paused' and coalesce((f->>'step')::int,0)>=4) then raise sqlstate '22023'; end if;
   f:=(f-'approval')||jsonb_build_object('draft',jsonb_build_object('body',msg,'destination',dest,'channel',channel));
- elsif op='approve' and f?'draft' and f->'draft'=p->'draft' and f#>>'{draft,destination}'=dest and f#>>'{draft,channel}'=channel and not f?'approval' and (not f?'paused' or (f?'share' and (f->>'expires')::timestamptz>now())) then
+ elsif op='approve' and f?'draft' and f->'draft'=p->'draft' and f#>>'{draft,destination}'=dest and f#>>'{draft,channel}'=channel and not f?'approval' and (not f?'paused' or (f?'share' and (f->>'expires')::timestamptz>now() and (f->>'views')::int<30)) then
   if c.lead is null then
    insert into public.koi_leads(workspace_id,created_by,name,email,company,phone,source,product,extra)
    values(w,u,coalesce(r->>'name',''),coalesce(mail,''),coalesce(r->>'company',''),phone_no,r->>'source',
@@ -199,11 +221,19 @@ begin
  elsif op='finish' and f->>'job'='processing' then
   if exists(select from koi_private.prospect_policy where workspace_id=w and not enabled)
    or (f->>'recipe'='coach' and (select count(distinct value) from jsonb_array_elements_text(f->'inputs')
-     where length(trim(value)) between 20 and 5000 and value like '%|%')<>10)
+     where length(trim(split_part(value,'|',2))) between 10 and 5000 and length(trim(split_part(value,'|',1))) between 1 and 160)<>10)
    or (f->>'recipe'='tour' and exists(select from jsonb_array_elements_text(f->'inputs')
     where value !~ '^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$' or value is null))
   then f:=f||'{"job":"failed","error":"Revisá las fuentes autorizadas o la pausa del equipo."}';
-  else f:=(f-'error')||jsonb_build_object('job','needs_review','completed',clock_timestamp()); end if;
+  else
+   -- Only the reviewed extracts are exposed. Never return raw transcripts on the public route.
+   if f->>'recipe'='coach' then
+    select jsonb_agg(trim(split_part(value,'|',1))||' | '||left(trim(split_part(value,'|',2)),180) order by ord)
+     into r from jsonb_array_elements_text(f->'inputs') with ordinality t(value,ord);
+    f:=jsonb_set(f,'{inputs}',r);
+   end if;
+   f:=(f-'error')||jsonb_build_object('job','needs_review','completed',clock_timestamp());
+  end if;
  elsif op='artifact' and f->>'job' in ('needs_review','ready','approved') then
   return jsonb_build_object('recipe',f->>'recipe','inputs',f->'inputs');
  elsif op='ready' and f->>'job'='needs_review' then f:=f||'{"job":"ready"}';
@@ -213,7 +243,7 @@ begin
  else raise sqlstate 'PT409'; end if;
  insert into koi_private.prospect_events values(w,c.id,u,op,c.revision,
   jsonb_build_object('draft',coalesce(f->'draft',c.flow->'draft'),'job',f->>'job','lead',c.lead),now());
- update koi_private.prospect_candidates set flow=f,revision=revision+1,lead=c.lead,blocked=c.blocked
+ update koi_private.prospect_candidates set profile=c.profile,flow=f,revision=revision+1,lead=c.lead,blocked=c.blocked
   where workspace_id=w and id=c.id;
  return jsonb_build_object('revision',c.revision+1,'job',f->>'job');
 exception when no_data_found or too_many_rows then raise sqlstate '42501';
@@ -237,15 +267,16 @@ create function koi_private.prospect_reply() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 declare lid uuid;
 begin
+ if new.historical then return new; end if;
  if tg_table_name='chat_messages' then
-  if new.historical then return new; end if;
+
   select lead_id into lid from public.koi_conversations where workspace_id=new.workspace_id and id=new.conversation_id;
  else
   select lead_id into lid from public.koi_inbox_conversations where workspace_id=new.workspace_id and id=new.conversation_id;
  end if;
  update koi_private.prospect_candidates set revision=revision+1,
- flow=(flow-'approval'-'draft')||'{"paused":true,"reply":"other"}'
- where workspace_id=new.workspace_id and lead=lid and created<=new.sent_at and not flow?'paused';
+ flow=(flow-'approval'-'draft')||jsonb_build_object('paused',true,'reply',coalesce(flow->>'reply','other'))
+ where workspace_id=new.workspace_id and lead=lid and created<=new.sent_at and (not flow?'paused' or flow?'approval' or flow?'draft');
  return new;
 end $$;
 revoke all on function koi_private.prospect_reply() from public,anon,authenticated;

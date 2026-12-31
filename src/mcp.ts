@@ -1,4 +1,4 @@
-import { jobTools } from './agent-jobs.ts'
+import { jobTools, researchProposal } from './agent-jobs.ts'
 import { z } from 'zod'
 import { ApiError } from './store.ts'
 export type AgentCommand = (
@@ -92,13 +92,17 @@ const tools = {
   ],
 } as const
 const entries = Object.entries(tools).map(([name, [description, shape]]) => {
-  const schema = z.strictObject(shape)
+  const base = z.strictObject(shape)
+  const structured =
+    name === 'propose' && process.env.KOI_AGENT_JOBS_ENABLED === 'true'
+  const schema = structured ? z.union([base, researchProposal]) : base
+  const jsonSchema = z.toJSONSchema(schema)
   return {
     schema,
     tool: {
       name,
       description,
-      inputSchema: z.toJSONSchema(schema),
+      inputSchema: structured ? { ...jsonSchema, type: 'object' } : jsonSchema,
       annotations: {
         readOnlyHint: !('request_id' in shape),
         openWorldHint: false,

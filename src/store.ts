@@ -19,6 +19,7 @@ export type ListInput = { name: string; description: string }
 export type ListPage = { lists: LeadList[]; total: number }
 export type UserStore = {
   consent?: (op:string,p:object)=>Promise<unknown>
+  agentSummary?: () => Promise<unknown>
   agent?: import("./mcp.ts").AgentCommand
   prospect?: import("./prospect.ts").ProspectCommand
   inbox?: InboxQuery
@@ -69,6 +70,11 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
     const membership: Membership = { workspace_id: record.workspace_id, role: record.role, workspace_name: record.koi_workspaces.name }
     return {
       async consent(op,p){const {data,error}=await client.rpc("koi_mcp_consent",{op,p});databaseError(error);return data},
+      async agentSummary() {
+        const {data,error}=await client.rpc('koi_agent_job_summary')
+        databaseError(error)
+        return data
+      },
       async agent(capability,tool_name,args){
         const {data,error}=await client.rpc("koi_agent_command",{capability,tool_name,args})
         databaseError(error)

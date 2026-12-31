@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { randomUUID, createHash } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -67,7 +68,7 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
     'complete',
     'fail',
   ].map((n) => 'jobs.' + n)
-  const all = [...kinds, 'claim', 'observe', 'prospects', 'draft']
+  const all = [...kinds, 'claim', 'observe', 'prospects', 'draft', 'propose']
   await db.exec(
     `insert into auth.users values('${member}'); insert into koi_workspace_members values('${workspace}','${member}','operator',now())`,
   )
@@ -110,7 +111,7 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
     country: 'AR',
     offer: 'A',
     count: 2,
-    allowed_sources: ['radar'],
+    allowed_sources: ['radar', 'public_web'],
     budget: 0,
     send: false,
   }
@@ -120,6 +121,7 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
     for (const role of ['anon', 'authenticated', 'koi_campaign_worker'])
       for (const table of [
         'agent_jobs',
+        'agent_findings',
         'agent_job_reads',
         'agent_job_lanes',
         'agent_job_events',
@@ -411,7 +413,7 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
         "insert into koi_private.prospect_candidates(workspace_id,id,batch,profile) values($1,$2,'fixture',$3)",
         [workspace, id, profile],
       )
-      const task = { ...payload, niche: 'clinicas' }
+      const task = { ...payload, kind: 'report_daily', niche: 'clinicas' }
       await assign(key, task.kind, task.niche)
       await assign(key, task.kind, task.niche, 'UY')
       const job = await run('enqueue', { payload: task })
@@ -654,6 +656,275 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
     },
   )
   await t.test(
+    'Research requires attributed public proposals, not reads or claims supplied by the client',
+    async () => {
+      await db.exec('update koi_private.agent_job_enabled set daily_limit=30')
+      const start = async (niche: string) => {
+        await assign(key, payload.kind, niche)
+        const task = await run('enqueue', { payload: { ...payload, niche } })
+        const held = await run('claim', { id: task.id })
+        return { id: task.id, epoch: held.epoch }
+      }
+      const lease = await start('academias')
+      await assign(other, payload.kind, 'academias')
+      const business = {
+        company: 'Academia ficticia',
+        country: 'AR',
+        offer: 'A',
+        category: 'academias',
+        source_url: 'https://www.Academia.example/clases',
+        channels: {
+          website: 'https://WWW.ACADEMIA.example/',
+          instagram: '@Academia',
+          linkedin: 'https://www.linkedin.com/company/Academia/',
+          youtube: 'https://youtube.com/@Academia',
+          phone: '+54 911 11111111',
+        },
+      }
+      const proposal = {
+        job_id: lease.id,
+        epoch: lease.epoch,
+        request_id: randomUUID(),
+        business,
+      }
+      const propose = (args: object, token = key) =>
+        command(token, 'propose', args)
+      await assert.rejects(propose({ ...proposal, epoch: 2 }), conflict)
+      await assert.rejects(propose(proposal, other), conflict)
+      await assert.rejects(propose(proposal, reader), denied)
+      for (const bad of [
+        { country: 'UY' },
+        { offer: 'B' },
+        { category: 'otro' },
+        { verified: true },
+        { consent: 'granted' },
+        { source_url: 'https://otra.example/' },
+        { source_url: 'https://127.0.0.1' },
+        {
+          channels: {
+            website: 'https://academia.example',
+            email: 'persona@example.test',
+          },
+        },
+      ])
+        await assert.rejects(
+          propose({ ...proposal, business: { ...business, ...bad } }),
+        )
+      const path = '../src/mcp.ts?jobs'
+      const { mcp } = await import(path)
+      const call = (args: object) =>
+        mcp(command, key, {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'propose', arguments: args },
+        })
+      assert.equal(
+        (await call({ ...proposal, actor: user })).error.code,
+        -32602,
+      )
+      const response = await call(proposal)
+
+      assert.ok(!response.result.isError)
+      const result = JSON.parse(response.result.content[0].text)
+      assert.equal(result.outcome, 'new')
+      assert.deepEqual(await propose(proposal), result)
+      await assert.rejects(
+        propose({ ...proposal, business: { ...business, company: 'Otro' } }),
+        conflict,
+      )
+      const id = result.prospect_id
+      const row = (
+        await db.query<any>(
+          'select profile,flow,blocked from koi_private.prospect_candidates where id=$1',
+          [id],
+        )
+      ).rows[0]
+      assert.equal(row.profile.consent, 'unknown')
+      assert.equal(row.profile.verified, false)
+      assert.equal(row.profile.personal, false)
+      assert.deepEqual(row.flow, {})
+      assert.equal(row.profile.youtube, 'youtube.com/@academia')
+      assert.equal(row.profile.linkedin, 'linkedin.com/company/academia')
+      assert.equal(row.profile.instagram, 'academia')
+      assert.equal(row.profile.website, 'https://academia.example')
+      await assert.rejects(
+        command(key, 'propose', {
+          name: 'fixture',
+          source: 'fixture',
+          request_id: randomUUID(),
+        }),
+        denied,
+      )
+      const duplicate = await propose({
+        ...proposal,
+        request_id: randomUUID(),
+        business: {
+          ...business,
+          company: 'Otro',
+          channels: { website: 'academia.example' },
+        },
+      })
+      assert.equal(duplicate.outcome, 'skipped')
+      assert.ok(!duplicate.prospect_id)
+      const ref = {
+        prospect_id: id,
+        revision: result.revision,
+        evidence: 'source',
+      }
+      const complete = { ...lease, request_id: randomUUID(), refs: [ref] }
+      await assert.rejects(
+        run('complete', {
+          ...lease,
+          refs: [],
+          zero: {
+            reason: 'no_new_match',
+            proposal_request_id: duplicate.request_id,
+          },
+        }),
+      )
+      assert.equal((await run('complete', complete)).status, 'completed')
+      assert.equal((await run('complete', complete)).status, 'completed')
+      await assert.rejects(propose(proposal), conflict)
+      assert.ok(
+        !JSON.stringify(
+          (await db.query('select * from koi_private.agent_job_events')).rows,
+        ).includes('academia.example'),
+      )
+      const second = await start('talleres')
+      const existing = randomUUID()
+      await db.query(
+        `insert into koi_private.prospect_candidates(workspace_id,id,batch,profile) values($1,$2,'fixture',$3)`,
+        [
+          workspace,
+          existing,
+          {
+            company: 'Taller ficticio',
+            country: 'AR',
+            offer: 'A',
+            category: 'talleres',
+            source: 'fixture',
+            website: 'https://taller.example',
+            verified: false,
+            personal: false,
+          },
+        ],
+      )
+      await command(key, 'prospects', {
+        id: existing,
+        job_id: second.id,
+        epoch: second.epoch,
+      })
+      await assert.rejects(
+        run('complete', {
+          ...second,
+          refs: [{ ...ref, prospect_id: existing }],
+        }),
+      )
+      const enrich = {
+        request_id: randomUUID(),
+        job_id: second.id,
+        epoch: second.epoch,
+        business: {
+          ...business,
+          category: 'talleres',
+          company: 'Taller ficticio',
+          source_url: 'https://instagram.com/taller/',
+          channels: { website: 'taller.example', instagram: 'Taller' },
+        },
+      }
+      const addition = await propose(enrich)
+      assert.equal(addition.outcome, 'enriched')
+      assert.equal(addition.prospect_id, existing)
+      assert.equal(addition.revision, 2)
+      assert.equal(
+        (
+          await run('complete', {
+            ...second,
+            refs: [{ ...ref, prospect_id: existing, revision: 2 }],
+          })
+        ).status,
+        'completed',
+      )
+      const third = await start('escuela')
+      const crm = {
+        job_id: third.id,
+        epoch: third.epoch,
+        request_id: randomUUID(),
+        business: {
+          ...business,
+          category: 'escuela',
+          company: 'Escuela ficticia',
+          source_url: 'https://escuela.example',
+          channels: { website: 'escuela.example' },
+        },
+      }
+      await db.query(
+        `insert into koi_leads(workspace_id,phone,name,extra,consent,created_by) values($1,'5491111112222','Otro',$2,'denied',$3)`,
+        [workspace, { website: 'https://www.escuela.example/' }, user],
+      )
+      assert.equal((await propose(crm)).outcome, 'skipped')
+      const zero = {
+        ...third,
+        refs: [],
+        zero: { reason: 'no_new_match', proposal_request_id: crm.request_id },
+      }
+      await assert.rejects(
+        run('complete', {
+          ...zero,
+          zero: { ...zero.zero, proposal_request_id: duplicate.request_id },
+        }),
+      )
+      assert.equal((await run('complete', zero)).status, 'completed')
+      const last = await start('cursos')
+      const item = {
+        ...crm,
+        request_id: randomUUID(),
+        job_id: last.id,
+        business: {
+          ...business,
+          category: 'cursos',
+          company: 'Cursos ficticios',
+          source_url: 'https://cursos.example',
+          channels: { website: 'cursos.example', phone: '5491111113333' },
+        },
+      }
+      const added = await propose(item)
+      assert.equal(added.outcome, 'new')
+      await db.query(
+        "insert into koi_suppressions(workspace_id,phone,reason) values($1,'5491111113333','fixture')",
+        [workspace],
+      )
+      await assert.rejects(
+        run('complete', {
+          ...last,
+          refs: [{ ...ref, prospect_id: added.prospect_id }],
+        }),
+      )
+      await db.query(
+        "update koi_private.agent_jobs set deadline=now()-interval '1 second' where id=$1",
+        [last.id],
+      )
+      const summary = await rpc('select koi_agent_job_summary() r', [])
+      assert.equal(summary.new, 1)
+      assert.equal(summary.enriched, 1)
+      assert.equal(summary.completed, 3)
+      await assert.rejects(
+        rpc('select koi_agent_job_summary() r', [], member),
+        denied,
+      )
+      await assert.rejects(
+        rpc('select koi_agent_job_summary() r', [], user, 'anon'),
+        denied,
+      )
+      await assert.rejects(propose(item), conflict)
+      await assert.rejects(
+        propose({ ...item, request_id: randomUUID() }),
+        conflict,
+      )
+    },
+  )
+  await t.test(
     'OAuth consent, limited remote scopes and revocation',
     async () => {
       const verifier = 'x'.repeat(48),
@@ -703,4 +974,59 @@ test('Agent jobs MCP, Radar y SQL privado', async (t) => {
       await assert.rejects(command(key, 'jobs.enqueue', request), denied)
     },
   )
+})
+
+test('Private daily summary requires both flags and admin membership', async (t) => {
+  const { createApp } = await import('../src/app.ts')
+  const summary = {
+    day: '2026-12-31',
+    queued: 1,
+    leased: 2,
+    completed: 3,
+    review: 0,
+    cancelled: 1,
+    new: 2,
+    enriched: 1,
+  }
+  let admin = false,
+    calls = 0
+  const options = {
+    radarEnabled: false,
+    origin: 'http://localhost',
+    authorize: async () =>
+      ({
+        membership: { role: admin ? 'admin' : 'operator' },
+        agentSummary: async () => {
+          calls++
+          return summary
+        },
+      }) as unknown as import('../src/store.ts').UserStore,
+  }
+  const server = createApp(options)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    delete process.env.KOI_AGENT_JOBS_ENABLED
+  })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const url = 'http://127.0.0.1:' + address.port + '/api/agent-jobs/summary'
+  const get = (suffix = '') =>
+    fetch(url + suffix, { headers: { authorization: 'Bearer fixture' } })
+  assert.equal((await fetch(url)).status, 401)
+  process.env.KOI_AGENT_JOBS_ENABLED = 'true'
+  assert.equal((await get()).status, 404)
+  options.radarEnabled = true
+  delete process.env.KOI_AGENT_JOBS_ENABLED
+  assert.equal((await get()).status, 404)
+  process.env.KOI_AGENT_JOBS_ENABLED = 'true'
+  assert.equal((await get()).status, 403)
+  admin = true
+  assert.equal((await get('?workspace=otro')).status, 400)
+  assert.equal(calls, 0)
+  const response = await get()
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), summary)
+  assert.equal(calls, 1)
 })

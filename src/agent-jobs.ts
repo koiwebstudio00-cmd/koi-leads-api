@@ -93,7 +93,13 @@ export const jobTools = {
     'Cerrar con referencias verificables de Radar, sin texto libre',
     {
       ...lease,
-      refs: z.array(ref).min(1).max(20),
+      refs: z.array(ref).max(20),
+      zero: z
+        .strictObject({
+          reason: z.literal('no_new_match'),
+          proposal_request_id: id,
+        })
+        .optional(),
     },
   ],
   'jobs.fail': [
@@ -110,3 +116,31 @@ export const jobTools = {
     },
   ],
 } as const
+
+// No personal contact fields. Source URLs are references only, never fetched.
+const publicChannel = z.string().min(1).max(250)
+export const researchProposal = z.strictObject({
+  ...request,
+  job_id: id,
+  epoch: lease.epoch,
+  business: z.strictObject({
+    company: z.string().trim().min(2).max(120),
+    category: payload.niche,
+    country: payload.country,
+    offer: payload.offer,
+    source_url: z
+      .string()
+      .max(500)
+      .regex(/^https:\/\/[a-z0-9.-]+(?:\/[a-z0-9@._/-]*)?$/i),
+    channels: z
+      .strictObject({
+        website: publicChannel.optional(),
+        instagram: publicChannel.optional(),
+        linkedin: publicChannel.optional(),
+        youtube: publicChannel.optional(),
+        phone: publicChannel.optional(),
+        email: publicChannel.optional(),
+      })
+      .refine((c) => !!(c.website || c.instagram || c.linkedin || c.youtube)),
+  }),
+})

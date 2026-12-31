@@ -37,17 +37,24 @@ alter table koi_private.prospect_policy enable row level security;
 revoke all on koi_private.prospect_batches,koi_private.prospect_channels,koi_private.prospect_events,
  koi_private.prospect_candidates,koi_private.prospect_policy from public,anon,authenticated;
 
+create table koi_private.prospect_media(
+ workspace_id uuid, candidate uuid, spec jsonb not null, artifact jsonb, lease uuid,
+ primary key(workspace_id,candidate),foreign key(workspace_id,candidate) references koi_private.prospect_candidates
+);
+alter table koi_private.prospect_media enable row level security;
+revoke all on koi_private.prospect_media from public,anon,authenticated;
+
 create function public.koi_prospect(op text,p jsonb) returns jsonb
 language plpgsql security definer set search_path=pg_catalog,public,koi_private as $$
 declare
- w uuid; u uuid:=auth.uid(); r jsonb; keys text[]; ids uuid[]; leads uuid[]; target uuid;
+ job_data jsonb; w uuid; u uuid:=auth.uid(); r jsonb; keys text[]; ids uuid[]; leads uuid[]; target uuid;
  c koi_private.prospect_candidates; pol koi_private.prospect_policy;
  phone_no text; mail text; dest text; channel text; stop boolean; personal boolean;
  kind text; report jsonb:='[]'; hash text; n int:=0; f jsonb; amount numeric; msg text;
  today date:=(now() at time zone 'America/Argentina/Buenos_Aires')::date;
 begin
  select workspace_id into strict w from public.koi_workspace_members where user_id=u;
- if octet_length(p::text)>6000000 then raise sqlstate '22023'; end if;
+ if octet_length(p::text)>12000000 then raise sqlstate '22023'; end if;
  if op='summary' then
   return (select jsonb_build_object(
    'newToday',count(*) filter(where (created at time zone 'America/Argentina/Buenos_Aires')::date=today),
@@ -204,38 +211,44 @@ begin
   end if;
  elsif op='interest' and c.lead is not null and not f?'job' then
   f:=(f-'approval'-'draft')||'{"reply":"positive","paused":true}';
- elsif op='queue' and f->>'reply'='positive' and (not f?'job' or f->>'job' in ('failed','needs_review'))
+ elsif op='queue' and f->>'reply'='positive' and (not f?'job' or f->>'job' in ('failed','needs_review','ready'))
     and p->>'authorized'='true' and p->>'recipe' in ('tour','coach') then
   select * into pol from koi_private.prospect_policy where workspace_id=w;
   n:=coalesce((f->>'attempt')::int,0)+1;
-  amount:=case when p->>'recipe'='coach' then 0 when p->>'quality'='360p' then 0.23172 else 0.69504 end;
-  if n>3 or pol.enabled=false or amount>coalesce(pol.per_item,1)
-   or (select count(*)>=coalesce(pol.max_jobs,10) or coalesce(sum((flow->>'estimate')::numeric),0)+amount>coalesce(pol.per_batch,7)
+  amount:=case when p->>'recipe'='coach' and p->>'paid'='true' then 0.06 else 0 end;
+  if amount>0 and not exists(select from public.koi_workspace_members where workspace_id=w and user_id=u and role='admin') then raise sqlstate '42501'; end if;
+  if n>3 or pol.enabled=false or amount+coalesce((f->>'reserved')::numeric,0)>coalesce(pol.per_item,0.18)
+   or (select count(*)>=coalesce(pol.max_jobs,20) or coalesce(sum((flow->>'reserved')::numeric),0)+coalesce((f->>'reserved')::numeric,0)+amount>coalesce(pol.per_batch,1.20)
     from koi_private.prospect_candidates where workspace_id=w and batch=c.batch and flow?'job' and id<>c.id)
    or jsonb_typeof(p->'inputs') is distinct from 'array' or jsonb_array_length(p->'inputs') not between 1 and 10
    then raise sqlstate '22023'; end if;
-  f:=f||jsonb_build_object('attempt',n,'estimate',amount,'actual',0,'job','queued','queued',clock_timestamp(),
-    'recipe',p->>'recipe','quality',p->>'quality','version',1,'inputs',p->'inputs');
- elsif op='start' and f->>'job'='queued' then
-  f:=f||'{"job":"processing"}';
- elsif op='finish' and f->>'job'='processing' then
+  insert into koi_private.prospect_media(workspace_id,candidate,spec)
+   values(w,c.id,p-'id'-'revision') on conflict(workspace_id,candidate) do update set spec=excluded.spec,artifact=null,lease=null;
+  f:=(f-'completed'-'error'-'started'-'usage')||jsonb_build_object('attempt',n,'estimate',amount,'reserved',amount+coalesce((f->>'reserved')::numeric,0),
+   'actual',case when amount=0 then 0 end,'job','queued','queued',clock_timestamp(),'recipe',p->>'recipe','version',2);
+ elsif op='start' and (f->>'job'='queued' or (f->>'job'='processing' and (f->>'started')::timestamptz<now()-interval '3 minutes')) then
   if exists(select from koi_private.prospect_policy where workspace_id=w and not enabled)
-   or (f->>'recipe'='coach' and (select count(distinct value) from jsonb_array_elements_text(f->'inputs')
-     where length(trim(split_part(value,'|',2))) between 10 and 5000 and length(trim(split_part(value,'|',1))) between 1 and 160)<>10)
-   or (f->>'recipe'='tour' and exists(select from jsonb_array_elements_text(f->'inputs')
-    where value !~ '^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$' or value is null))
-  then f:=f||'{"job":"failed","error":"Revisá las fuentes autorizadas o la pausa del equipo."}';
+    or (f->>'job'='processing' and ((f->>'estimate')::numeric>0 or coalesce((f->>'recoveries')::int,0)>=2)) then
+   f:=f||'{"job":"failed","error":"Proceso interrumpido. Revisá el gasto y los permisos antes de reintentar."}';
   else
-   -- Only the reviewed extracts are exposed. Never return raw transcripts on the public route.
-   if f->>'recipe'='coach' then
-    select jsonb_agg(trim(split_part(value,'|',1))||' | '||left(trim(split_part(value,'|',2)),180) order by ord)
-     into r from jsonb_array_elements_text(f->'inputs') with ordinality t(value,ord);
-    f:=jsonb_set(f,'{inputs}',r);
-   end if;
-   f:=(f-'error')||jsonb_build_object('job','needs_review','completed',clock_timestamp());
+   update koi_private.prospect_media set lease=gen_random_uuid() where workspace_id=w and candidate=c.id
+    returning jsonb_build_object('spec',spec,'lease',lease) into job_data;
+   f:=f||jsonb_build_object('job','processing','started',clock_timestamp(),'recoveries',
+     case when f->>'job'='processing' then coalesce((f->>'recoveries')::int,0)+1 else 0 end);
+  end if;
+ elsif op='finish' and f->>'job'='processing' then
+  if not exists(select from koi_private.prospect_media where workspace_id=w and candidate=c.id and lease=(p->>'lease')::uuid) then raise sqlstate 'PT409'; end if;
+  if p?'error' or exists(select from koi_private.prospect_policy where workspace_id=w and not enabled)
+   or (p#>>'{artifact,recipe}') is distinct from f->>'recipe'
+   or (f->>'recipe'='tour' and coalesce(p#>>'{artifact,video}','') not like 'data:video/mp4;base64,%')
+   or (f->>'recipe'='coach' and coalesce(jsonb_array_length(p#>'{artifact,inputs}'),0)<>10)
+  then f:=f||jsonb_build_object('job','failed','error',coalesce(left(p->>'error',250),'Revisá las fuentes autorizadas o la pausa del equipo.'));
+  else
+   update koi_private.prospect_media set artifact=p->'artifact',lease=null,spec='{}' where workspace_id=w and candidate=c.id;
+   f:=(f-'error')||jsonb_build_object('job','needs_review','completed',clock_timestamp(),'actual',p->'actual','usage',p->'usage');
   end if;
  elsif op='artifact' and f->>'job' in ('needs_review','ready','approved') then
-  return jsonb_build_object('recipe',f->>'recipe','inputs',f->'inputs');
+  return (select artifact from koi_private.prospect_media where workspace_id=w and candidate=c.id);
  elsif op='ready' and f->>'job'='needs_review' then f:=f||'{"job":"ready"}';
  elsif op='publish' and f->>'job'='ready' then
   f:=f||jsonb_build_object('job','approved','share',gen_random_uuid(),'expires',now()+interval '24 hours','views',0);
@@ -245,7 +258,7 @@ begin
   jsonb_build_object('draft',coalesce(f->'draft',c.flow->'draft'),'job',f->>'job','lead',c.lead),now());
  update koi_private.prospect_candidates set profile=c.profile,flow=f,revision=revision+1,lead=c.lead,blocked=c.blocked
   where workspace_id=w and id=c.id;
- return jsonb_build_object('revision',c.revision+1,'job',f->>'job');
+ return jsonb_build_object('revision',c.revision+1,'job',f->>'job')||coalesce(job_data,'{}');
 exception when no_data_found or too_many_rows then raise sqlstate '42501';
 end $$;
 revoke all on function public.koi_prospect(text,jsonb) from public,anon;
@@ -257,7 +270,7 @@ language sql security definer set search_path=pg_catalog as $$
  update koi_private.prospect_candidates set flow=jsonb_set(flow,'{views}',to_jsonb((flow->>'views')::int+1))
  where flow?'share' and flow->>'share'=ticket::text and not blocked and flow->>'job'='approved'
  and (flow->>'expires')::timestamptz>now() and (flow->>'views')::int<30
- returning jsonb_build_object('recipe',flow->>'recipe','inputs',flow->'inputs')
+ returning (select m.artifact-'prompt' from koi_private.prospect_media m where m.candidate=prospect_candidates.id and m.workspace_id=prospect_candidates.workspace_id)
 $$;
 revoke all on function public.koi_prospect_demo(uuid) from public;
 grant execute on function public.koi_prospect_demo(uuid) to anon,authenticated;

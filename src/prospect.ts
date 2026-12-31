@@ -1,3 +1,5 @@
+import { schedule, validateJob } from './gifts/runner.ts'
+import { modelReady } from './gifts/coach.ts'
 import Papa from 'papaparse'
 import { z } from 'zod'
 import { ApiError } from './store.ts'
@@ -69,7 +71,7 @@ export async function prospect(command: ProspectCommand, body: unknown) {
         'block',
         'queue',
         'start',
-        'finish',
+
         'artifact',
         'ready',
         'publish',
@@ -83,20 +85,41 @@ export async function prospect(command: ProspectCommand, body: unknown) {
     delete p.csv
     z.array(z.record(z.string(), z.unknown())).min(1).max(2000).parse(p.rows)
   }
+  if (op === 'queue') Object.assign(p, validateJob(p))
+  if (op === 'start') {
+    schedule(command, z.uuid().parse(p.id), z.number().parse(p.revision))
+    return { pending: true }
+  }
   const result = await command(op, p)
-  // Persist the queue first. A stopped process can resume from either state via the same revision gate.
-  if (op === 'queue' || op === 'start') {
-    const run = async () => {
-      let state = z.object({ revision: z.number() }).parse(result)
-      if (op === 'queue')
-        state = z
-          .object({ revision: z.number() })
-          .parse(await command('start', { id: p.id, revision: state.revision }))
-      await command('finish', { id: p.id, revision: state.revision })
-    }
-    setImmediate(
-      () => void run().catch(() => console.warn('prospect_job_pending')),
+  if (op === 'queue')
+    schedule(
+      command,
+      z.uuid().parse(p.id),
+      z.object({ revision: z.number() }).parse(result).revision,
     )
+  if (op === 'list') {
+    const { items } = z
+      .object({
+        items: z.array(
+          z.object({
+            id: z.uuid(),
+            revision: z.number(),
+            flow: z.object({
+              job: z.string().optional(),
+              started: z.string().optional(),
+            }),
+          }),
+        ),
+      })
+      .parse(result)
+    for (const item of items)
+      if (
+        item.flow.job === 'queued' ||
+        (item.flow.job === 'processing' &&
+          Date.parse(item.flow.started || '') < Date.now() - 180000)
+      )
+        schedule(command, item.id, item.revision)
+    return { ...(result as object), openai: modelReady() }
   }
   return result
 }

@@ -91,7 +91,7 @@ export function createApp(options: { demo?: (ticket:string)=>Promise<unknown>; p
         send(200,result);return
       }
       if(path==="/api/prospect" && request.method==="POST" && store.prospect){
-        send(200,await prospect(store.prospect,await readBody(request,6000000)));return
+        send(200,await prospect(store.prospect,await readBody(request,12000000)));return
       }
       if (path === '/api/push/config' && request.method === 'GET') {
         send(200,{publicKey:options.push?.publicKey ?? null});return

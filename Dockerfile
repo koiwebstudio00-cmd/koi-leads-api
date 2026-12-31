@@ -1,6 +1,7 @@
 FROM node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e78d20eefb199224a4d8e33d8
 ENV NODE_ENV=production
 ENV KOI_DATABASE_CA_FILE=/app/certs/supabase-prod-ca-2021.crt
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-liberation && apt-get clean
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

@@ -74,8 +74,16 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
   for (const item of items.filter((v: any) => !v.blocked)) {
     const { id } = item
     let revision = item.revision
+    let lease: string | undefined
     const doOp = async (op: string, data = {}) => {
-      revision = (await call(op, { id, revision, ...data })).revision
+      const result = await call(op, {
+        id,
+        revision,
+        ...(op === 'finish' ? { lease } : {}),
+        ...data,
+      })
+      revision = result.revision
+      lease = result.lease
     }
     const draft = {
       body: 'hola',
@@ -99,7 +107,10 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
       await db.exec(
         `insert into koi_private.prospect_policy(workspace_id,per_item) values('${workspace}',0)`,
       )
-      await assert.rejects(doOp('queue', job), { code: '22023' })
+      await assert.rejects(
+        doOp('queue', { ...job, recipe: 'coach', paid: true }),
+        { code: '22023' },
+      )
       await db.exec('update koi_private.prospect_policy set per_item=1')
       await doOp('queue', { ...job, inputs: ['incorrecto'] })
       await doOp('start')
@@ -113,7 +124,8 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     await doOp('queue', job)
     await assert.rejects(doOp('queue', job))
     await doOp('start')
-    await doOp('finish')
+    const artifact = { recipe: 'tour', video: 'data:video/mp4;base64,AAAA' }
+    await doOp('finish', { artifact, actual: 0 })
     times.push(performance.now() - start)
     await doOp('ready')
     await doOp('publish')
@@ -125,7 +137,7 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
           ticket,
         ])
       ).rows[0]!.demo
-    assert.deepEqual(await read(), { recipe: 'tour', inputs: job.inputs })
+    assert.deepEqual(await read(), artifact)
     await doOp('unshare')
     assert.equal(await read(), null)
   }

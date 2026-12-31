@@ -7,12 +7,15 @@ const sources = z
   .array(z.enum(['radar', 'public_web', 'official_registry']))
   .min(1)
   .max(3)
-  .refine((items) => new Set(items).size === items.length)
+  .refine(
+    (items) => items.includes('radar') && new Set(items).size === items.length,
+  )
 const payload = {
   niche: z
     .string()
     .regex(/^[a-z]{2,40}(-[a-z]{2,40}){0,3}$/)
     .max(80),
+  offer: z.enum(['A', 'B']),
   country: z.string().regex(/^[A-Z]{2}$/),
   allowed_sources: sources,
   budget: z.literal(0),
@@ -54,7 +57,16 @@ export const jobTools = {
   'jobs.list': [
     'Consultar trabajos privados del equipo',
     {
-      status: z.enum(['queued', 'leased', 'completed', 'failed']).optional(),
+      status: z
+        .enum([
+          'queued',
+          'leased',
+          'completed',
+          'failed',
+          'needs_human_review',
+          'cancelled',
+        ])
+        .optional(),
       offset: z.int().min(0).max(1000000).optional(),
     },
   ],
@@ -63,10 +75,16 @@ export const jobTools = {
     {
       ...request,
       kind: kind.optional(),
+      niche: payload.niche.optional(),
+      country: payload.country.optional(),
+      offer: payload.offer.optional(),
       id: id.optional(),
     },
   ],
-  'jobs.renew': ['Extender una reserva vigente por 30 minutos', lease],
+  'jobs.renew': [
+    'Extender una reserva vigente por 30 minutos, hasta dos veces por intento',
+    lease,
+  ],
   'jobs.release': [
     'Devolver el trabajo con espera antes del próximo intento',
     lease,
@@ -75,14 +93,20 @@ export const jobTools = {
     'Cerrar con referencias verificables de Radar, sin texto libre',
     {
       ...lease,
-      refs: z.array(ref).max(20),
+      refs: z.array(ref).min(1).max(20),
     },
   ],
   'jobs.fail': [
     'Registrar un fallo sin datos personales',
     {
       ...lease,
-      reason: z.enum(['unavailable', 'invalid_source', 'blocked', 'timeout']),
+      reason: z.enum([
+        'unavailable',
+        'invalid_source',
+        'blocked',
+        'timeout',
+        'needs_human_review',
+      ]),
     },
   ],
 } as const

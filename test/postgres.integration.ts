@@ -381,7 +381,9 @@ test('agent jobs skip locked rows across two authenticated connections and dedup
  const keys=[randomUUID(),randomUUID()]
  await db.query('insert into koi_private.agent_job_enabled values($1)',[workspace])
  for(const key of keys)await db.query(`insert into koi_private.prospect_agents(workspace_id,user_id,fingerprint,scopes,expires)
-  values($1,$2,sha256(convert_to($3,'UTF8')),array['jobs.enqueue','jobs.claim'],now()+interval '1 hour')`,[workspace,user,key])
+  values($1,$2,sha256(convert_to($3,'UTF8')),array['jobs.enqueue','jobs.claim','prospects'],now()+interval '1 hour')`,[workspace,user,key])
+ await db.query(`insert into koi_private.agent_job_lanes select id,'research_prospects',n,'AR','A'
+  from koi_private.prospect_agents cross join unnest(array['uno','dos']) n where 'jobs.claim'=any(scopes)`)
  const connections=await Promise.all([db.connect(),db.connect()])
  const call=async(i:number,op:string,args:object)=>(await connections[i]!.query('select koi_agent_command($1,$2,$3) as job',[keys[i],op,args])).rows[0].job
  try{
@@ -390,7 +392,7 @@ test('agent jobs skip locked rows across two authenticated connections and dedup
    await c.query("set role authenticated; set statement_timeout='3s'")
   }
   const enqueue=(i:number,niche:string)=>call(i,'jobs.enqueue',{request_id:randomUUID(),payload:{
-   kind:'research_prospects',niche,country:'AR',count:1,allowed_sources:['radar'],budget:0,send:false}})
+   kind:'research_prospects',niche,country:'AR',offer:'A',count:1,allowed_sources:['radar'],budget:0,send:false}})
   const pair=await Promise.all([enqueue(0,'uno'),enqueue(1,'uno')])
   assert.equal(pair[0].id,pair[1].id)
   const second=await enqueue(1,'dos')
@@ -399,5 +401,17 @@ test('agent jobs skip locked rows across two authenticated connections and dedup
   assert.equal((await call(1,'jobs.claim',{request_id:randomUUID()})).id,second.id)
   await connections[0]!.query('commit')
   assert.equal(await call(1,'jobs.claim',{request_id:randomUUID()}),null)
+  await db.query('update koi_private.agent_job_enabled set daily_limit=3 where workspace_id=$1',[workspace])
+  const admissions=await Promise.allSettled([enqueue(0,'tres'),enqueue(1,'cuatro')])
+  assert.equal(admissions.filter(x=>x.status==='fulfilled').length,1)
+  assert.equal(admissions.filter(x=>x.status==='rejected' && x.reason.code==='PT409').length,1)
+  await db.query('update koi_private.agent_job_enabled set daily_limit=4 where workspace_id=$1',[workspace])
+  await enqueue(1,'cinco')
+  await db.query(`insert into koi_private.agent_job_lanes select id,'research_prospects',n,'AR','A'
+   from koi_private.prospect_agents cross join unnest(array['tres','cuatro','cinco']) n where 'jobs.claim'=any(scopes)`)
+  await db.query('select koi_private.cancel_agent_job($1,$2)',[workspace,pair[0].id])
+  keys[1]=keys[0]!
+  const race=await Promise.all([call(0,'jobs.claim',{request_id:randomUUID()}),call(1,'jobs.claim',{request_id:randomUUID()})])
+  assert.equal(race.filter(Boolean).length,1)
  }finally{for(const c of connections){await c.query('rollback; reset role; reset statement_timeout');c.release(true)}}
 })

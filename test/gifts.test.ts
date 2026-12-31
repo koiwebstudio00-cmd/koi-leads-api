@@ -112,6 +112,24 @@ test('Valida los documentos antes del audio y limita la transcripción a datos a
     { env: { PATH: process.env.PATH } },
   )
   const audio = 'data:audio/mpeg;base64,' + bytes.toString('base64')
+  const { prepareMusic } = await import('../src/gifts/music.ts')
+  const setting = {
+    audio,
+    name: 'Prueba.mp3',
+    authorized: true,
+    version: null,
+    remove: false,
+  }
+  await assert.rejects(prepareMusic({ ...setting, authorized: false }))
+  await assert.rejects(
+    prepareMusic({ ...setting, audio: 'data:audio/mpeg;base64,AAAA' }),
+  )
+  const saved = await prepareMusic(setting)
+  assert.ok(!saved.remove && saved.clip.startsWith('data:audio/mpeg;base64,'))
+  assert.ok(!('audio' in saved))
+  assert.ok(
+    !Buffer.from(saved.clip.split(',')[1]!, 'base64').includes('privado'),
+  )
   const rows = Array.from(
     { length: 9 },
     (_, i) => 'Taller ' + i + ' | Texto de la fuente.',

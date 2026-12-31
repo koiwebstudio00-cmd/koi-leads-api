@@ -150,6 +150,20 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         'failed',
       )
     }
+    const clip = 'data:audio/mpeg;base64,' + 'A'.repeat(120)
+    if (!times.length) {
+      await assert.rejects(call('music', { name: 'Pista', clip }), {
+        code: '42501',
+      })
+      await call('music', { name: 'Pista', clip, authorized: true })
+      const state = await call('list')
+      assert.equal(state.music.name, 'Pista')
+      assert.ok(!JSON.stringify(state).includes(clip))
+      await assert.rejects(
+        doOp('queue', { ...job, musicVersion: randomUUID() }),
+        { code: 'PT409' },
+      )
+    }
     const start = performance.now()
     await doOp('queue', job)
     await assert.rejects(doOp('queue', job))
@@ -177,7 +191,12 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
           ).rows[0]!.result
         })
       assert.deepEqual(await worker('next', {}), { id, revision })
+      const { music } = await call('list')
+      await call('music', { version: music.version, remove: true })
+      assert.equal((await call('list')).music, null)
       const claim = await worker('start', { id, revision })
+      assert.equal(claim.spec.settings.music, clip)
+      assert.equal(claim.spec.settings.musicAuthorized, true)
       await assert.rejects(call('start', { id, revision }), { code: 'PT409' })
       revision = claim.revision
       lease = claim.lease

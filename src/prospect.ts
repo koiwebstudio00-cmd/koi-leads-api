@@ -1,3 +1,4 @@
+import { prepareMusic } from './gifts/music.ts'
 import { reconcileBackup } from './prospect-backup.ts'
 import { schedule, validateJob } from './gifts/runner.ts'
 import { modelReady } from './gifts/coach.ts'
@@ -76,6 +77,7 @@ export async function prospect(command: ProspectCommand, body: unknown) {
         'interest',
         'block',
         'queue',
+        'music',
         'start',
 
         'artifact',
@@ -95,6 +97,7 @@ export async function prospect(command: ProspectCommand, body: unknown) {
     delete p.csv
     z.array(z.record(z.string(), z.unknown())).min(1).max(2000).parse(p.rows)
   }
+  if (op === 'music') return command(op, await prepareMusic(p))
   if (op === 'queue') Object.assign(p, validateJob(p))
   if (op === 'start') {
     schedule(command, z.uuid().parse(p.id), z.number().parse(p.revision))

@@ -226,7 +226,7 @@ export async function renderReel(raw: unknown, settings: unknown) {
         '-map',
         String(photos.length + Number(!!s.logo)) + ':a',
         '-af',
-        'volume=0.28,afade=t=out:st=' + (s.duration - 1) + ':d=1',
+        'volume=0.45,afade=t=in:d=0.25,afade=t=out:st=' + (s.duration - 1) + ':d=1',
         '-c:a',
         'aac',
         '-b:a',

@@ -94,7 +94,10 @@ export function createApp(options: { remote?:Remote; demo?: (ticket:string)=>Pro
         send(200,result);return
       }
       if(path==="/api/prospect" && request.method==="POST" && store.prospect){
-        send(200,await prospect(store.prospect,await readBody(request,12000000)));return
+        const payload=await readBody(request,12000000)
+        if(payload && typeof payload==="object" && "op" in payload && payload.op==="music" && store.membership.role!=="admin")
+          throw new ApiError(403,"Solo un administrador puede cambiar la pista del equipo.")
+        send(200,await prospect(store.prospect,payload));return
       }
       if (path === '/api/push/config' && request.method === 'GET') {
         send(200,{publicKey:options.push?.publicKey ?? null});return

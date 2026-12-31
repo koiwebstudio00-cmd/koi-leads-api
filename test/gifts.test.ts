@@ -89,3 +89,64 @@ test('OpenAI simulado valida atribución, precio, errores y privacidad', async (
   assert.equal((await coach(rows, undefined, undefined, fake)).actual, 0)
   assert.equal(calls, 2)
 })
+
+test('Valida los documentos antes del audio y limita la transcripción a datos autorizados', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const bytes = execFileSync(
+    'ffmpeg',
+    [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'anullsrc=r=16000:cl=mono',
+      '-t',
+      '2',
+      '-metadata',
+      'title=privado',
+      '-f',
+      'mp3',
+      'pipe:1',
+    ],
+    { env: { PATH: process.env.PATH } },
+  )
+  const audio = 'data:audio/mpeg;base64,' + bytes.toString('base64')
+  const rows = Array.from(
+    { length: 9 },
+    (_, i) => 'Taller ' + i + ' | Texto de la fuente.',
+  )
+  let calls = 0
+  const fake: typeof fetch = async (url, init) => {
+    calls++
+    if (calls === 1) {
+      assert.equal(url, 'https://api.openai.com/v1/audio/transcriptions')
+      assert.ok(init?.body instanceof FormData)
+      assert.equal(init.body.get('model'), 'gpt-transcribe')
+      const file = init.body.get('file')
+      assert.ok(file instanceof Blob)
+      assert.equal(file.type, 'audio/wav')
+      assert.ok(!Buffer.from(await file.arrayBuffer()).includes('privado'))
+      return Response.json({
+        text: 'Clase de ventas de ejemplo. correo@example.test',
+      })
+    }
+    assert.equal(url, 'https://api.openai.com/v1/responses')
+    const input = JSON.parse(String(init?.body)).input
+    assert.ok(input.includes('Clase de ventas'))
+    assert.ok(!input.includes('correo@example.test'))
+    return new Response(null, { status: 429 })
+  }
+  await assert.rejects(
+    coach(
+      rows.map(() => rows[0]!),
+      audio,
+      randomUUID(),
+      fake,
+    ),
+    /ten_sources/,
+  )
+  assert.equal(calls, 0)
+  await assert.rejects(coach(rows, audio, randomUUID(), fake), /provider_429/)
+  assert.equal(calls, 2)
+})

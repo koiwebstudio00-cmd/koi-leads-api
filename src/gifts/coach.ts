@@ -109,19 +109,12 @@ async function transcribe(data: string, key: string, transport: typeof fetch) {
   const response = await request('audio/transcriptions', form, key, transport)
   return z.string().min(10).max(5000).parse(response.text)
 }
-export async function coach(
-  inputs: string[],
-  audio: string | undefined,
-  key?: string,
-  transport = fetch,
-) {
-  if (audio) {
-    if (!key || inputs.length !== 9) throw Error('audio_requires_permission')
-    inputs = [
-      ...inputs,
-      'Audio autorizado | ' + (await transcribe(audio, key, transport)),
-    ]
-  }
+export function coachModel() {
+  return z
+    .enum(['gpt-5.4-mini', 'gpt-5-mini'])
+    .parse(process.env.KOI_COACH_MODEL || 'gpt-5.4-mini')
+}
+function parseSources(inputs: string[]) {
   const sources = inputs.map((line, i) => {
     const mark = line.indexOf('|')
     const ref = line.slice(0, mark).trim(),
@@ -140,19 +133,43 @@ export async function coach(
       text,
     }
   })
-  if (sources.length !== 10 || new Set(sources.map((s) => s.ref)).size !== 10)
+  if (new Set(sources.map((s) => s.ref)).size !== sources.length)
     throw Error('ten_sources')
+  return sources
+}
+function serialize(sources: ReturnType<typeof parseSources>) {
+  return JSON.stringify(sources.map(({ id, text }) => ({ id, text })))
+}
+export async function coach(
+  inputs: string[],
+  audio: string | undefined,
+  key?: string,
+  transport = fetch,
+) {
+  if (key) coachModel()
+  if (audio) {
+    if (!key || inputs.length !== 9) throw Error('audio_requires_permission')
+    const written = parseSources(inputs)
+    if (written.some((s) => s.ref === 'Audio autorizado'))
+      throw Error('ten_sources')
+    if (Buffer.byteLength(serialize(written)) > 30000)
+      throw Error('input_limit')
+    inputs = [
+      ...inputs,
+      'Audio autorizado | ' + (await transcribe(audio, key, transport)),
+    ]
+  }
+  const sources = parseSources(inputs)
+  if (sources.length !== 10) throw Error('ten_sources')
   const extracts = sources.map((s) => s.ref + ' | ' + s.text.slice(0, 180))
   if (!key)
     return {
       artifact: { recipe: 'coach', inputs: extracts, provider: 'local' },
       actual: 0,
     }
-  const input = JSON.stringify(sources.map(({ id, text }) => ({ id, text })))
+  const input = serialize(sources)
   if (Buffer.byteLength(input) > 30000) throw Error('input_limit')
-  const model = z
-    .enum(['gpt-5.4-mini', 'gpt-5-mini'])
-    .parse(process.env.KOI_COACH_MODEL || 'gpt-5.4-mini')
+  const model = coachModel()
   const response = await request(
     'responses',
     {

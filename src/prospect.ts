@@ -66,6 +66,8 @@ export async function prospect(command: ProspectCommand, body: unknown) {
         'verify',
         'preview',
         'commit',
+        'withdraw',
+        'batches',
         'draft',
         'approve',
         'revoke',

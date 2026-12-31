@@ -76,6 +76,7 @@ export function createAuthorizer(url: string, publishableKey: string): Authorize
       },
       async prospect(op,p) {
         const {data,error}=await client.rpc("koi_prospect",{op,p})
+        if(op==="withdraw" && error?.code==="PT409") throw new ApiError(409,"No se puede retirar el lote. Revisá si contiene cambios, reservas, bajas o coincidencias.")
         if(error?.code==="PT409") throw new ApiError(409,"La ficha cambió. Actualizá y revisá la selección.")
         databaseError(error)
         return data

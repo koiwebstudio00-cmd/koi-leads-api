@@ -31,12 +31,12 @@ begin
   if target is null then raise sqlstate '22023'; end if;
   select coalesce(jsonb_agg(t),'[]') into result from (
    select direction,sent_at,left(body,500) as excerpt from (
-    select direction,sent_at,body from koi_private.inbox_messages where workspace_id=w and conversation_id=target and filters->>'channel'='inbox' and not historical
+    select id,direction,sent_at,body from koi_private.inbox_messages where workspace_id=w and conversation_id=target and filters->>'channel'='inbox' and not historical
     union all
-    select direction,sent_at,body from koi_private.chat_messages where workspace_id=w and conversation_id=target and filters->>'channel'='outbound' and not historical
+    select id,direction,sent_at,body from koi_private.chat_messages where workspace_id=w and conversation_id=target and filters->>'channel'='outbound' and not historical
    ) m where (first_day is null or sent_at>=first_day::timestamp at time zone zone_name)
     and (last_day is null or sent_at<(last_day+1)::timestamp at time zone zone_name)
-   order by sent_at desc limit 10
+   order by sent_at desc,id limit 10 offset coalesce((filters->>'offset')::int,0)
   ) t;
   return result;
  end if;
@@ -46,7 +46,7 @@ begin
    from public.koi_inbox_conversations i join public.koi_leads l on l.workspace_id=w and l.id=i.lead_id
    cross join lateral (select max(sent_at) at_time from koi_private.inbox_messages where workspace_id=w and conversation_id=i.id
     and direction='in' and not historical and (last_day is null or sent_at<(last_day+1)::timestamp at time zone zone_name)) m
-   where section='inbox' and i.workspace_id=w and not i.archived and l.deleted_at is null and m.at_time is not null
+   where section='inbox' and (not filters?'platform' or i.channel=filters->>'platform') and i.workspace_id=w and not i.archived and l.deleted_at is null and m.at_time is not null
   union all
   select o.id,o.name,case when koi_private.chat_needs_reply(o.id) and not exists(select from public.koi_suppressions s where s.workspace_id=w and s.phone=o.phone)
    then 'pending' else 'answered' end,(m.at_time at time zone zone_name)::date,'/conversaciones/'||o.id
@@ -72,7 +72,7 @@ begin
  select jsonb_build_object('total',count(*),'timezone',zone_name,'byStatus',
    (select coalesce(jsonb_object_agg(state,n),'{}') from (select state,count(*) n from filtered group by state) s),
    'items',case when filters->>'detail'='true' or target is not null then
-   (select coalesce(jsonb_agg(t),'[]') from (select * from filtered order by day desc nulls last,id limit 20) t) end)
+   (select coalesce(jsonb_agg(t),'[]') from (select * from filtered order by day desc nulls last,id limit 20 offset coalesce((filters->>'offset')::int,0)) t) end)
  into result from filtered;
  return result;
 end $$;
@@ -111,25 +111,27 @@ begin
   select coalesce(jsonb_agg(t),'[]') into result from (
    select id,name,company,product,stage,revision from public.koi_leads
    where workspace_id=w and deleted_at is null and (target is null or id=target)
-   and strpos(lower(name||' '||company),lower(coalesce(args->>'query','')))>0 order by id limit 20
+   and strpos(lower(name||' '||company),lower(coalesce(args->>'query','')))>0 order by id limit 20 offset coalesce((args->>'offset')::int,0)
   ) t;
  elsif tool_name='prospects' then
   select coalesce(jsonb_agg(t),'[]') into result from (
    select id,revision,blocked,profile->>'name' as name,profile->>'company' as company,profile->>'offer' as offer,
     profile->>'source' as source,profile->>'observation' as observation,lease_until,agent=a.id as mine
    from koi_private.prospect_candidates where workspace_id=w and (target is null or id=target)
-   and strpos(lower(concat_ws(' ',profile->>'name',profile->>'company')),lower(coalesce(args->>'query','')))>0 order by id limit 20
+   and (args->>'available' is distinct from 'true' or
+    (not blocked and (lease_until is null or lease_until<=now()) and flow='{}'))
+   and strpos(lower(concat_ws(' ',profile->>'name',profile->>'company')),lower(coalesce(args->>'query','')))>0 order by id limit 20 offset coalesce((args->>'offset')::int,0)
   ) t;
  elsif tool_name='followups' then
   select coalesce(jsonb_agg(t),'[]') into result from (
    select f.id,f.title,f.lead_id,f.due_at from public.koi_followups f join public.koi_leads l on l.workspace_id=w and l.id=f.lead_id
    where f.workspace_id=w and f.status='pending' and l.deleted_at is null and (target is null or f.lead_id=target)
-   order by f.due_at limit 20
+   order by f.due_at,f.id limit 20 offset coalesce((args->>'offset')::int,0)
   ) t;
  elsif tool_name='activity' then
   select coalesce(jsonb_agg(t),'[]') into result from (
    select action,occurred,revision from koi_private.prospect_events where workspace_id=w and candidate=target
-   order by revision desc limit 20
+   order by revision desc limit 20 offset coalesce((args->>'offset')::int,0)
   ) t;
  elsif tool_name in ('duplicates','propose') then
   if nullif(trim(args->>'source'),'') is null or nullif(trim(args->>'name'),'') is null then raise sqlstate '22023'; end if;

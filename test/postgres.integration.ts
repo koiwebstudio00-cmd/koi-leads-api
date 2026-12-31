@@ -147,7 +147,7 @@ test('concurrent starts reserve exactly two slots and both campaigns make progre
 
 test('chat receives once, retains early receipts, and isolates messages and attachments by workspace',async()=>{
  const chat=(action:string,data:Record<string,unknown>,actor=user)=>api(action,data,actor,'chat')
- const thread=await openThread(first,'primary')
+ const thread=await openThread(first,'koi-01')
  const incoming={kind:'message',peer:'5493811111111@s.whatsapp.net',phone:'5493811111111',providerId:'chat-incoming',text:'Consulta de prueba'}
  await machine('chat_ingest',incoming,hook);await machine('chat_ingest',incoming,hook)
  const firstRead=await chat('detail',{id:thread.id})
@@ -176,7 +176,7 @@ test('manual sending is idempotent, shares transport and does not consume campai
  const {c}=await campaign();await start(c)
  await db.query('update koi_private.senders set max_day=1 where workspace_id=$1',[workspace])
  const chat=(action:string,data:Record<string,unknown>)=>api(action,data,user,'chat')
- const thread=await openThread(second,'primary')
+ const thread=await openThread(second,'koi-01')
  const key=randomUUID(),base64=Buffer.from('%PDF-1.7 fixture').toString('base64')
  const input={id:thread.id,key,text:'Archivo de prueba',mime:'application/pdf',fileName:'prueba.pdf',base64}
  const queued=await chat('send',input)
@@ -206,7 +206,7 @@ async function openThread(leadId:string, instance:string) {
  return (await db.query<{id:string}>("insert into koi_conversations(workspace_id,instance,peer,phone,lead_id) values($1,$2,$3,$4,$5) on conflict(workspace_id,instance,peer) do update set lead_id=excluded.lead_id,deleted_at=null returning id",[workspace,instance,lead.phone+'@s.whatsapp.net',lead.phone,leadId])).rows[0]!
 }
 async function queueChat(leadId=first, text='Respuesta manual') {
- const thread=await openThread(leadId,'primary')
+ const thread=await openThread(leadId,'koi-01')
  const message=await api('send',{id:thread.id,key:randomUUID(),text},user,'chat')
  return {thread,message}
 }
@@ -348,4 +348,31 @@ test('dedicated LISTEN connection wakes on committed work and shuts down cleanly
   for(let n=0;n<100&&notifications<2;n++)await new Promise(resolve=>setTimeout(resolve,10))
   assert.ok(notifications>=2)
  } finally {abort.abort();await listening;if(original===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=original}
+})
+
+test('Radar serializa reservas de agentes en dos conexiones PostgreSQL independientes', async () => {
+ const agents=[randomUUID(),randomUUID()]
+ for(const agent of agents) await db.query(
+  "insert into koi_private.prospect_agents(workspace_id,user_id,fingerprint,scopes,expires) values($1,$2,sha256(convert_to($3,'UTF8')),array['claim'],now()+interval '1 hour')",
+  [workspace,user,agent])
+ const {rows:[{id}]}=await db.query("insert into koi_private.prospect_candidates(workspace_id,batch,profile) values($1,'race','{}') returning id",[workspace])
+ const clients=await Promise.all(agents.map(()=>db.connect()))
+ try {
+  await Promise.all(clients.map(async c=>{
+   await c.query('begin')
+   await c.query('set local role authenticated')
+   await c.query("select set_config('request.jwt.claim.sub',$1,true)",[user])
+  }))
+  const attempts=await Promise.allSettled(clients.map(async (c,i)=>{
+   const result=await c.query("select public.koi_agent_command($1,'claim',$2) as held",[agents[i],{id,revision:1,request_id:randomUUID()}])
+   await c.query('commit')
+   return result.rows[0].held.revision
+  }))
+  assert.equal(attempts.filter(x=>x.status==='fulfilled'&&x.value===2).length,1)
+  assert.equal(attempts.filter(x=>x.status==='rejected'&&x.reason.code==='PT409').length,1)
+  const audit=await db.query("select count(*) as n from koi_private.prospect_events where candidate=$1 and action='claim'",[id])
+  assert.equal(audit.rows[0].n,'1')
+ } finally {
+  for(const c of clients){await c.query('rollback');c.release()}
+ }
 })

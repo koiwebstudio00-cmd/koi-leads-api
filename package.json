@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "check:openai": "node --use-env-proxy scripts/check-openai.ts",
     "dev": "node --env-file-if-exists=.env --watch src/index.ts",
     "start": "node --env-file-if-exists=.env src/index.ts",
     "typecheck": "tsc --noEmit",
@@ -32,6 +33,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.15",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/node": "24.13.3",
     "@types/papaparse": "5.5.2",
     "@types/pg": "8.23.1",

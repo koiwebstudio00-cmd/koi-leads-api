@@ -42,6 +42,33 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
     assert.equal(preview.rows.length, rows.length)
     return call('commit', { rows, preview })
   }
+  await t.test(
+    '1700 candidatos ficticios, retiro atómico e idempotencia',
+    async () => {
+      const rows = Array.from({ length: 1700 }, (_, i) => ({
+        name: 'Persona ' + i,
+        source: 'fixture',
+        email: 'lote' + i + '@example.test',
+      }))
+      const preview = await call('preview', { rows })
+      assert.equal(
+        preview.rows.filter((r: { kind: string }) => r.kind === 'new').length,
+        1700,
+      )
+      assert.equal((await call('list')).items.length, 0)
+      assert.deepEqual(await call('batches'), [])
+      const { digest } = preview
+      await call('commit', { rows, preview })
+      assert.equal((await call('commit', { rows, preview })).replay, true)
+      assert.equal((await call('list')).items.length, 1700)
+      assert.equal((await call('batches'))[0].digest, digest)
+      assert.equal((await call('withdraw', { digest })).withdrawn, 1700)
+      assert.equal((await call('withdraw', { digest })).replay, true)
+      assert.equal((await call('preview', { rows })).withdrawn, true)
+      await assert.rejects(call('commit', { rows, preview }), { code: 'PT409' })
+      assert.equal((await call('list')).items.length, 0)
+    },
+  )
   const rows = intake(
     'nombre,email,fuente,personal,verified,offer,observation,evidence\n' +
       Array.from(
@@ -177,6 +204,9 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
   t.diagnostic('Mock ms ' + JSON.stringify(times.map((v) => Math.round(v))))
   await upload([{ ...rows[0], do_not_contact: true }])
   await upload([{ ...rows[0], do_not_contact: false }])
+  await assert.rejects(call('withdraw', { digest: preview.digest }), {
+    code: 'PT409',
+  })
   assert.ok(
     (await call('list')).items.find(
       (v: any) => v.profile.email === 'demo0@example.test',
@@ -325,6 +355,32 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         response.result.tools.map((v: { name: string }) => v.name),
         ['tasks'],
       )
+      const { Client } =
+        await import('@modelcontextprotocol/sdk/client/index.js')
+      const { StreamableHTTPClientTransport } =
+        await import('@modelcontextprotocol/sdk/client/streamableHttp.js')
+      const client = new Client({ name: 'koi-fixture', version: '1' })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(base + '/api/mcp'), {
+          requestInit: {
+            headers: { Authorization: 'Bearer ' + session.access_token },
+          },
+        }),
+      )
+      try {
+        assert.deepEqual(
+          (await client.listTools()).tools.map((t) => t.name),
+          ['tasks'],
+        )
+        assert.ok(
+          !(await client.callTool({ name: 'tasks', arguments: {} })).isError,
+        )
+        await assert.rejects(
+          client.callTool({ name: 'finance', arguments: {} }),
+        )
+      } finally {
+        await client.close()
+      }
       const refresh = {
         grant_type: 'refresh_token',
         refresh_token: session.refresh_token,
@@ -464,8 +520,30 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         revision: item.revision,
         request_id: randomUUID(),
       }
+      assert.equal(
+        (await command(first, 'prospects', { id: item.id, available: true }))
+          .length,
+        1,
+      )
+      const race = await Promise.allSettled([
+        command(first, 'claim', claim),
+        command(second, 'claim', { ...claim, request_id: randomUUID() }),
+      ])
+      assert.equal(race.filter((r) => r.status === 'fulfilled').length, 1)
+      assert.equal(
+        race[1]?.status === 'rejected' && race[1].reason.code,
+        'PT409',
+      )
       const held = await command(first, 'claim', claim)
+      await assert.rejects(
+        command(first, 'claim', { ...claim, revision: held.revision }),
+        { code: 'PT409' },
+      )
       assert.deepEqual(await command(first, 'claim', claim), held)
+      assert.deepEqual(
+        await command(second, 'prospects', { id: item.id, available: true }),
+        [],
+      )
       await assert.rejects(
         command(second, 'claim', { ...claim, revision: held.revision }),
         { code: 'PT409' },
@@ -498,6 +576,22 @@ test('Radar, aprobación exacta y diez regalos locales', async (t) => {
         2,
       )
       assert.equal((await command(first, 'inbox', {})).items, null)
+      for (const platform of ['whatsapp', 'instagram']) {
+        const channel = await command(first, 'inbox', {
+          platform,
+          detail: true,
+        })
+        assert.equal(channel.total, 1)
+        assert.deepEqual(
+          (await command(first, 'inbox', { platform, detail: true, offset: 1 }))
+            .items,
+          [],
+        )
+      }
+      assert.deepEqual(
+        await command(first, 'leads', { offset: 1 }),
+        (await command(first, 'leads', {})).slice(1),
+      )
       assert.equal(
         (
           await command(first, 'inbox', {

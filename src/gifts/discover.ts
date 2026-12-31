@@ -60,12 +60,19 @@ function findPage(
         )
       )
         continue
-      const text = flat($(link).text() + ' ' + decodeURIComponent(u.pathname))
+      const path = flat(decodeURIComponent(u.pathname))
+      const text = flat($(link).text() + ' ' + path)
+      // A catalogue banner can mention several courses. Prefer a slug naming the topic.
+      const segments = new Set(path.split(/[^a-z0-9]+/))
       const score = code
         ? Number(text.split(/[^a-z0-9]+/).includes(code.toLowerCase()))
         : words
             .filter((w) => text.includes(w))
-            .reduce((sum, w) => sum + (w === 'curso' ? 1 : 3), 0)
+            .reduce(
+              (sum, w) =>
+                sum + (w === 'curso' ? 1 : 3) + (segments.has(w) ? 5 : 0),
+              0,
+            )
       if (score > 0)
         scores.set(u.href, Math.max(scores.get(u.href) || 0, score))
     } catch {

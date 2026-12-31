@@ -40,7 +40,7 @@ test('Búsqueda local sigue el curso elegido y no procesa formularios, precios o
       visited.push(url.pathname)
       return Buffer.from(
         url.pathname === '/'
-          ? '<a href="/otro">Curso de edición</a><a href="/foto">Fotografía</a>'
+          ? '<a href="/catalogo#cursos">Cursos de fotografía y edición</a><a href="/curso-fotografia">Fotografía</a>'
           : '<title>Fotografía</title><form>99 horas de duración</form><p>8 horas de duración</p><p>Esta oferta tiene un precio de 25 euros por hoy</p>' +
               Array.from(
                 { length: 9 },
@@ -52,7 +52,7 @@ test('Búsqueda local sigue el curso elegido y no procesa formularios, precios o
       )
     },
   })
-  assert.deepEqual(visited, ['/', '/foto'])
+  assert.deepEqual(visited, ['/', '/curso-fotografia'])
   assert.ok('guide' in result.artifact)
   assert.equal(result.artifact.guide.knowledge.length, 10)
   assert.match(result.artifact.inputs[0]!, /8 horas/)

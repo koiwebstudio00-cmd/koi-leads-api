@@ -86,6 +86,7 @@ await db.query("insert into koi_private.machine_bindings values(session_user,$1,
 const inbound:MachineCommand=async <T>(action:string,data:Record<string,unknown>) =>
   (await db.query<{result:T}>('select koi_private.worker_command($1,$2) as result',[action,JSON.stringify(data)])).rows[0]!.result
 const store:UserStore = {
+  prospect:(op,p)=>query(async tx=>(await tx.query<{result:unknown}>("select koi_prospect($1,$2) result",[op,JSON.stringify(p)])).rows[0]!.result),
   inbox:(action,data)=>query(async tx=>{
     try{
       const {name,args}=inboxRpc(action,data)
@@ -99,6 +100,7 @@ const store:UserStore = {
     catch (error) { chatError(error as {code?:string;message?:string}) }
   }),
   crm:(action,data) => query(async tx => {
+    if (action.startsWith("studio:")) return (await tx.query<{result:unknown}>("select koi_studio_task_command($1,$2) result",[action.slice(7),JSON.stringify(data)])).rows[0]!.result
     if (action.startsWith('delivery:')) return (await tx.query<{result:unknown}>('select koi_delivery_command($1,$2) as result',[action.slice(9),JSON.stringify(data)])).rows[0]!.result
     if (action.startsWith('sensitive:')) return (await tx.query<{result:unknown}>('select koi_sensitive_command($1,$2) as result',[action.slice(10),JSON.stringify(data)])).rows[0]!.result
     if (action.startsWith('finance:')) return (await tx.query<{result:unknown}>('select koi_finance_command($1,$2) as result',[action.slice(8),JSON.stringify(data)])).rows[0]!.result
@@ -153,6 +155,8 @@ const store:UserStore = {
   },
 }
 const server = createApp({
+  whatsapp:{workspaceId:workspace,list:async()=>({instances:[],canManage:false}),create:async()=>{throw new ApiError(403,"Solo lectura")},action:async()=>{throw new ApiError(403,"Solo lectura")}},
+  demo:async ticket=>(await db.query<{result:unknown}>("select koi_prospect_demo($1) result",[ticket])).rows[0]!.result,
   sensitive:{
     keys:{active:1,keys:new Map([[1,randomBytes(32)]])},
     revalidate:async (_,password)=>password==='fixture-proof',

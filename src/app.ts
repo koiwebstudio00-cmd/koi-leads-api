@@ -1,3 +1,4 @@
+import { prospect } from "./prospect.ts"
 import type { PushService } from './push.ts'
 import {portalQuery,sensitiveRoute,type SensitiveServices} from './sensitive.ts'
 import { inboxReadRoute,type InboxReadMedia } from './inbox/read.ts'
@@ -41,7 +42,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number) {
   return Buffer.concat(chunks)
 }
 
-export function createApp(options: { push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
+export function createApp(options: { demo?: (ticket:string)=>Promise<unknown>; push?:PushService; sensitive?:SensitiveServices; authorize: Authorize; origin: string; statistics?:StatisticsService; inboxSendEnabled?:boolean; inboxRichEnabled?:boolean; inbox?: InboxService; inboxMedia?:InboxReadMedia; inboxWebhook?: (headers:IncomingHttpHeaders,raw:Buffer)=>Promise<unknown>; whatsapp?: WhatsAppManager; readChatMedia?: ReadChatMedia; relayChatMedia?: RelayChatMedia; syncChatHistory?: SyncChatHistory; evolution?: EvolutionConnection; webhook?: (header: string | string[] | undefined, body: () => Promise<unknown>) => Promise<unknown> }) {
   let uploads = 0
   let activeInboxPosts = 0
   const server = createServer(async (request, response) => {
@@ -75,9 +76,16 @@ export function createApp(options: { push?:PushService; sensitive?:SensitiveServ
         if(!options.sensitive)throw new ApiError(503,'Portal no disponible.')
         send(200,await options.sensitive.publicRead(portalQuery.parse(await readBody(request))));return
       }
+      if(path==="/api/public/demo" && request.method==="POST" && options.demo){
+        const {ticket}=z.object({ticket:z.uuid()}).parse(await readBody(request,256))
+        send(200,await options.demo(ticket));return
+      }
       const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '')?.[1]
       if (!token) throw new ApiError(401, 'Ingresá para continuar.')
       const store = await options.authorize(token)
+      if(path==="/api/prospect" && request.method==="POST" && store.prospect){
+        send(200,await prospect(store.prospect,await readBody(request,6000000)));return
+      }
       if (path === '/api/push/config' && request.method === 'GET') {
         send(200,{publicKey:options.push?.publicKey ?? null});return
       }
